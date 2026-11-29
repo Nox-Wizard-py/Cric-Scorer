@@ -292,6 +292,7 @@ assert.equal(state.inning1.fallOfWickets[0].overDisplay, '0.4');
 assert.equal(state.inning1.oversHistory.length, 1);
 assert.equal(state.inning1.oversHistory[0].overNumber, 1);
 assert.equal(state.inning1.oversHistory[0].runs, 18);
+assert.equal(state.inning1.oversHistory[0].wickets, 1);
 assert.deepEqual(state.inning1.oversHistory[0].batterNames, ['Rohit', 'Gill', 'Virat']);
 assert.equal(state.inning1.oversHistory[0].deliveries[0].kind, 'boundary');
 assert.equal(state.inning1.oversHistory[0].deliveries[1].subLabel, 'WD');
@@ -299,5 +300,42 @@ assert.equal(state.inning1.oversHistory[0].deliveries[2].subLabel, '6BYE');
 assert.equal(state.inning1.oversHistory[0].deliveries[3].subLabel, '1LB');
 assert.equal(state.inning1.oversHistory[0].deliveries[4].circleLabel, 'OUT');
 assert.equal(state.inning1.oversHistory[0].deliveries[4].kind, 'wicket');
+
+// Double-wicket 0-run maiden over preserves runs = 0 and wickets = 2
+const doubleWicketMaiden: Delivery[] = [
+    d({
+        id: 1,
+        ball_number: 1,
+        batsman_id: 101,
+        non_striker_id: 102,
+        bowler_id: 201,
+        runs: 0,
+        is_wicket: 1,
+        wicket_type: 'Bowled',
+        player_out_id: 101,
+        next_batsman_id: 103,
+    }),
+    d({
+        id: 2,
+        ball_number: 2,
+        batsman_id: 103,
+        non_striker_id: 102,
+        bowler_id: 201,
+        runs: 0,
+        is_wicket: 1,
+        wicket_type: 'LBW',
+        player_out_id: 103,
+        next_batsman_id: null,
+    }),
+];
+const maidenState = deriveMatchState({
+    match: baseMatch,
+    homeTeam,
+    awayTeam,
+    players,
+    deliveries: doubleWicketMaiden,
+});
+assert.equal(maidenState.inning1.oversHistory[0].runs, 0);
+assert.equal(maidenState.inning1.oversHistory[0].wickets, 2);
 
 console.log('ALL_SCORING_ENGINE_CHECKS_PASSED');
