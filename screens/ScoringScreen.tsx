@@ -77,6 +77,7 @@ export default function ScoringScreen() {
     const [inningStartError, setInningStartError] = useState<string | null>(null);
 
     const [showCompleteInningsModal, setShowCompleteInningsModal] = useState(false);
+    const [showUndoConfirmModal, setShowUndoConfirmModal] = useState(false);
     const [infoSheet, setInfoSheet] = useState<'partnership' | 'extras' | null>(null);
     const [snackbar, setSnackbar] = useState<string | null>(null);
     const snackbarTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -122,6 +123,7 @@ export default function ScoringScreen() {
                 db.runSync('UPDATE Matches SET is_completed = 1 WHERE id = ?', matchId);
             } catch (e) {}
             navigation.navigate('MatchResult', {
+                matchId,
                 winner: derived.result.winner,
                 margin: derived.result.margin,
             });
@@ -461,7 +463,7 @@ export default function ScoringScreen() {
             matchState.firstBowlTeam.name
         );
         db.runSync('UPDATE Matches SET is_completed = 1 WHERE id = ?', matchId);
-        navigation.navigate('MatchResult', { winner: res.winner, margin: res.margin });
+        navigation.navigate('MatchResult', { matchId, winner: res.winner, margin: res.margin });
     };
 
     const handleUndo = () => {
@@ -583,24 +585,42 @@ export default function ScoringScreen() {
                 title="Live Scoring"
                 onBack={() => navigation.goBack()}
                 rightAction={
-                    <TouchableOpacity
-                        onPress={() => navigation.navigate('Scorecard', { matchId })}
-                        style={[
-                            styles.headerActionBtn,
-                            { backgroundColor: theme.headerSubtle, borderColor: theme.primary },
-                        ]}
-                        hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                        activeOpacity={0.75}
-                        accessibilityRole="button"
-                        accessibilityLabel="Open full scorecard"
-                    >
-                        <MaterialCommunityIcons
-                            name="clipboard-text-outline"
-                            size={16}
-                            color={theme.scoreAccent}
-                        />
-                        <Text style={[styles.headerActionText, { color: theme.headerText }]}>Scorecard</Text>
-                    </TouchableOpacity>
+                    <View style={styles.headerActionGroup}>
+                        <TouchableOpacity
+                            onPress={() => navigation.navigate('Graph', { matchId })}
+                            style={[
+                                styles.headerIconBtn,
+                                { backgroundColor: theme.headerSubtle, borderColor: 'rgba(52, 211, 153, 0.45)' },
+                            ]}
+                            hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
+                            activeOpacity={0.75}
+                            accessibilityRole="button"
+                            accessibilityLabel="Open runs per over graph"
+                        >
+                            <MaterialCommunityIcons
+                                name="chart-bar"
+                                size={20}
+                                color={theme.scoreAccent}
+                            />
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                            onPress={() => navigation.navigate('Scorecard', { matchId })}
+                            style={[
+                                styles.headerIconBtn,
+                                { backgroundColor: theme.headerSubtle, borderColor: 'rgba(52, 211, 153, 0.45)' },
+                            ]}
+                            hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
+                            activeOpacity={0.75}
+                            accessibilityRole="button"
+                            accessibilityLabel="Open full scorecard"
+                        >
+                            <MaterialCommunityIcons
+                                name="clipboard-text-outline"
+                                size={20}
+                                color={theme.scoreAccent}
+                            />
+                        </TouchableOpacity>
+                    </View>
                 }
             />
 
@@ -892,7 +912,13 @@ export default function ScoringScreen() {
                                 styles.rectButton,
                                 { backgroundColor: theme.surfaceSubtle, borderColor: theme.border },
                             ]}
-                            onPress={handleUndo}
+                            onPress={() => {
+                                if (!matchState?.canUndo) {
+                                    showNotice('Nothing to undo in this match.');
+                                    return;
+                                }
+                                setShowUndoConfirmModal(true);
+                            }}
                             activeOpacity={0.8}
                         >
                             <Text style={[styles.rectButtonText, { color: theme.textPrimary }]}>Undo</Text>
@@ -1072,6 +1098,45 @@ export default function ScoringScreen() {
                         <TouchableOpacity
                             style={styles.cancelButton}
                             onPress={() => setShowCompleteInningsModal(false)}
+                        >
+                            <Text style={[styles.cancelButtonText, { color: theme.textSecondary }]}>Cancel</Text>
+                        </TouchableOpacity>
+                    </View>
+                </View>
+            </Modal>
+
+            {/* Undo Confirmation Dialog */}
+            <Modal
+                visible={showUndoConfirmModal}
+                animationType="fade"
+                transparent
+                onRequestClose={() => setShowUndoConfirmModal(false)}
+            >
+                <View style={[styles.modalOverlay, { backgroundColor: theme.modalOverlay }]}>
+                    <View
+                        style={[
+                            styles.modalContent,
+                            { backgroundColor: theme.surface, borderColor: theme.border },
+                        ]}
+                    >
+                        <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>
+                            Undo Last Action?
+                        </Text>
+                        <Text style={[styles.breakBody, { color: theme.textSecondary }]}>
+                            This will revert the last recorded delivery, wicket, or innings transition and recalculate the live scorecard.
+                        </Text>
+                        <TouchableOpacity
+                            style={[styles.saveButton, { backgroundColor: theme.danger }]}
+                            onPress={() => {
+                                setShowUndoConfirmModal(false);
+                                handleUndo();
+                            }}
+                        >
+                            <Text style={[styles.saveButtonText, { color: theme.onDanger }]}>Undo</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                            style={styles.cancelButton}
+                            onPress={() => setShowUndoConfirmModal(false)}
                         >
                             <Text style={[styles.cancelButtonText, { color: theme.textSecondary }]}>Cancel</Text>
                         </TouchableOpacity>
@@ -1687,21 +1752,18 @@ const styles = StyleSheet.create({
         fontWeight: '800',
         letterSpacing: 0.5,
     },
-    headerActionBtn: {
+    headerActionGroup: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 6,
-        minHeight: 40,
-        paddingHorizontal: 12,
-        paddingVertical: 8,
+        gap: 8,
+    },
+    headerIconBtn: {
+        width: 40,
+        height: 40,
         borderRadius: 999,
         borderWidth: 1,
-    },
-    headerActionText: {
-        fontFamily: APP_FONT_FAMILY,
-        fontSize: 12,
-        fontWeight: '800',
-        letterSpacing: 0.3,
+        alignItems: 'center',
+        justifyContent: 'center',
     },
     mainScore: {
         fontFamily: APP_FONT_FAMILY,
