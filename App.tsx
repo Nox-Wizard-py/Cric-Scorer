@@ -14,6 +14,7 @@ import TeamsScreen from './screens/TeamsScreen';
 import HistoryScreen from './screens/HistoryScreen';
 import ScoringScreen from './screens/ScoringScreen';
 import ScorecardScreen from './screens/ScorecardScreen';
+import GraphScreen from './screens/GraphScreen';
 import MatchResultScreen from './screens/MatchResultScreen';
 import { APP_FONT_FAMILY } from './constants/colors';
 import { ThemeProvider, useTheme } from './constants/theme';
@@ -97,6 +98,7 @@ function RootNavigator() {
         <Stack.Screen name="Tabs" component={TabNavigator} />
         <Stack.Screen name="Scoring" component={ScoringScreen} />
         <Stack.Screen name="Scorecard" component={ScorecardScreen} />
+        <Stack.Screen name="Graph" component={GraphScreen} />
         <Stack.Screen name="MatchResult" component={MatchResultScreen} />
       </Stack.Navigator>
     </NavigationContainer>
