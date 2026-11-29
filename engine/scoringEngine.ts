@@ -53,6 +53,7 @@ export interface OverDeliveryChip {
 export interface OverBreakdown {
     overNumber: number;
     runs: number;
+    wickets: number;
     bowlerNames: string[];
     batterNames: string[];
     deliveries: OverDeliveryChip[];
@@ -418,6 +419,7 @@ export function deriveInningsState(params: DeriveInningsParams): InningsDerivedS
             currentOverRecord = {
                 overNumber: oversHistory.length + 1,
                 runs: 0,
+                wickets: 0,
                 bowlerNames: [],
                 batterNames: [],
                 deliveries: [],
@@ -520,6 +522,7 @@ export function deriveInningsState(params: DeriveInningsParams): InningsDerivedS
         // Wicket handling
         if (Boolean(d.is_wicket)) {
             wickets += 1;
+            currentOverRecord.wickets += 1;
             const outId = d.player_out_id ?? d.batsman_id;
             dismissedSet.add(outId);
             const bowlerName = getName(currentBowlerId, 'Bowler');
