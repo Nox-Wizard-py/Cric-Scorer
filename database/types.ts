@@ -26,6 +26,7 @@ export interface Match {
     opt_to: 'Bat' | 'Bowl';
     overs: number;
     is_completed: number | boolean;
+    is_archived?: number;
     inning1_completed?: number;
     inning2_striker_id?: number | null;
     inning2_non_striker_id?: number | null;
