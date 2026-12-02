@@ -1,4 +1,4 @@
-import { Delivery, Match, Player, Team } from '../database/types';
+import { Delivery, Match, MatchLifecycleStatus, Player, Team } from '../database/types';
 
 export const MAX_PLAYERS_PER_TEAM = 11;
 export const MAX_WICKETS = 10;
@@ -141,14 +141,22 @@ export interface InningsDerivedState {
     isInningsComplete: boolean;
 }
 
+export type MatchOutcome = 'WIN' | 'TIE' | 'NO_RESULT';
+
 export interface MatchResultSummary {
     winner: string;
+    winnerTeamId: number | null;
     margin: string;
     isTie: boolean;
+    isNoResult: boolean;
+    outcome: MatchOutcome;
 }
 
 export interface MatchDerivedState {
     match: Match;
+    lifecycleStatus: MatchLifecycleStatus;
+    isScheduled: boolean;
+    isNoResult: boolean;
     firstBatTeam: Team;
     firstBowlTeam: Team;
     inning1: InningsDerivedState;
@@ -254,30 +262,57 @@ export const computeMatchResult = (
     inning2Total: number,
     inning2Wickets: number,
     firstBatTeamName: string,
-    secondBatTeamName: string
+    secondBatTeamName: string,
+    firstBatTeamId: number | null = null,
+    secondBatTeamId: number | null = null
 ): MatchResultSummary => {
     if (inning2Total > inning1Total) {
         const wicketsRemaining = Math.max(1, MAX_WICKETS - inning2Wickets);
         return {
             winner: secondBatTeamName,
+            winnerTeamId: secondBatTeamId,
             margin: `by ${wicketsRemaining} wicket${wicketsRemaining === 1 ? '' : 's'}`,
             isTie: false,
+            isNoResult: false,
+            outcome: 'WIN',
         };
     }
     if (inning2Total < inning1Total) {
         const runDiff = inning1Total - inning2Total;
         return {
             winner: firstBatTeamName,
+            winnerTeamId: firstBatTeamId,
             margin: `by ${runDiff} run${runDiff === 1 ? '' : 's'}`,
             isTie: false,
+            isNoResult: false,
+            outcome: 'WIN',
         };
     }
     return {
         winner: 'Match Tied',
+        winnerTeamId: null,
         margin: '',
         isTie: true,
+        isNoResult: false,
+        outcome: 'TIE',
     };
 };
+
+export function resolveMatchLifecycle(
+    match: Match,
+    isNaturalMatchComplete: boolean = false
+): MatchLifecycleStatus {
+    if (match.status === 'NO_RESULT') {
+        return 'NO_RESULT';
+    }
+    if (match.toss_winner_id == null || match.opt_to == null || match.status === 'SCHEDULED') {
+        return 'SCHEDULED';
+    }
+    if (isNaturalMatchComplete || Boolean(match.is_completed) || match.status === 'COMPLETED') {
+        return 'COMPLETED';
+    }
+    return 'LIVE';
+}
 
 interface DeriveInningsParams {
     inning: 1 | 2;
@@ -675,15 +710,18 @@ export interface DeriveMatchParams {
 export function deriveMatchState(params: DeriveMatchParams): MatchDerivedState {
     const { match, homeTeam, awayTeam, players, deliveries } = params;
     const maxOvers = match.overs || 16;
+    const isScheduled =
+        match.toss_winner_id == null || match.opt_to == null || match.status === 'SCHEDULED';
 
-    const firstBatTeam =
-        match.opt_to === 'Bat'
-            ? match.toss_winner_id === homeTeam.id
-                ? homeTeam
-                : awayTeam
-            : match.toss_winner_id === homeTeam.id
-            ? awayTeam
-            : homeTeam;
+    const firstBatTeam = isScheduled
+        ? homeTeam
+        : match.opt_to === 'Bat'
+        ? match.toss_winner_id === homeTeam.id
+            ? homeTeam
+            : awayTeam
+        : match.toss_winner_id === homeTeam.id
+        ? awayTeam
+        : homeTeam;
 
     const firstBowlTeam = firstBatTeam.id === homeTeam.id ? awayTeam : homeTeam;
 
@@ -692,11 +730,31 @@ export function deriveMatchState(params: DeriveMatchParams): MatchDerivedState {
         playersById.set(p.id, p);
     }
 
+    const byIdAsc = (a: Player, b: Player) => a.id - b.id;
+    const bySquadPriority = (a: Player, b: Player) =>
+        (a.sort_order ?? a.id) - (b.sort_order ?? b.id) || a.id - b.id;
+
     const firstBatTeamPlayers = players.filter((p) => p.team_id === firstBatTeam.id);
     const firstBowlTeamPlayers = players.filter((p) => p.team_id === firstBowlTeam.id);
+    const firstBatLegacyOrder = [...firstBatTeamPlayers].sort(byIdAsc);
+    const firstBowlLegacyOrder = [...firstBowlTeamPlayers].sort(byIdAsc);
+    const firstBatSuggestedOrder = [...firstBatTeamPlayers].sort(bySquadPriority);
+    const firstBowlSuggestedOrder = [...firstBowlTeamPlayers].sort(bySquadPriority);
 
     const inn1Deliveries = deliveries.filter((d) => d.inning === 1);
     const inn2Deliveries = deliveries.filter((d) => d.inning === 2);
+
+    // Prioritize stored match-specific openers, then reliable delivery-1 reconstruction, then legacy fallback.
+    const firstInn1Delivery = inn1Deliveries[0];
+    const inn1StrikerId =
+        match.inning1_striker_id || firstInn1Delivery?.batsman_id || firstBatLegacyOrder[0]?.id || 0;
+    const inn1NonStrikerId =
+        match.inning1_non_striker_id ||
+        firstInn1Delivery?.non_striker_id ||
+        firstBatLegacyOrder.find((p) => p.id !== inn1StrikerId)?.id ||
+        0;
+    const inn1BowlerId =
+        match.inning1_bowler_id || firstInn1Delivery?.bowler_id || firstBowlLegacyOrder[0]?.id || 0;
 
     const inning1 = deriveInningsState({
         inning: 1,
@@ -704,9 +762,9 @@ export function deriveMatchState(params: DeriveMatchParams): MatchDerivedState {
         target: null,
         battingTeam: firstBatTeam,
         bowlingTeam: firstBowlTeam,
-        openingStrikerId: firstBatTeamPlayers[0]?.id || 0,
-        openingNonStrikerId: firstBatTeamPlayers[1]?.id || 0,
-        openingBowlerId: firstBowlTeamPlayers[0]?.id || 0,
+        openingStrikerId: inn1StrikerId,
+        openingNonStrikerId: inn1NonStrikerId,
+        openingBowlerId: inn1BowlerId,
         deliveries: inn1Deliveries,
         playersById,
         manualComplete: Boolean(match.inning1_completed),
@@ -715,8 +773,11 @@ export function deriveMatchState(params: DeriveMatchParams): MatchDerivedState {
     const hasInning2Openers = Boolean(
         match.inning2_striker_id && match.inning2_non_striker_id && match.inning2_bowler_id
     );
-    const hasInning2Started = inn2Deliveries.length > 0 || hasInning2Openers;
+    const hasInning2Started = !isScheduled && (inn2Deliveries.length > 0 || hasInning2Openers);
     const target = inning1.totalRuns + 1;
+
+    const isNoResult = match.status === 'NO_RESULT';
+    const isCompletedFlag = Boolean(match.is_completed) || match.status === 'COMPLETED';
 
     const inning2 = hasInning2Started
         ? deriveInningsState({
@@ -730,27 +791,42 @@ export function deriveMatchState(params: DeriveMatchParams): MatchDerivedState {
               openingBowlerId: match.inning2_bowler_id || 0,
               deliveries: inn2Deliveries,
               playersById,
-              manualComplete: Boolean(match.is_completed),
+              manualComplete: !isNoResult && isCompletedFlag,
           })
         : null;
 
     const activeInning: 1 | 2 = inning2 ? 2 : 1;
     const activeState = inning2 ?? inning1;
-    const needsSecondInningsSetup = inning1.isInningsComplete && !inning2;
+    const needsSecondInningsSetup = !isScheduled && !isNoResult && inning1.isInningsComplete && !inning2;
 
-    const isMatchComplete = Boolean(inning2 && inning2.isInningsComplete);
-    const result =
-        inning2 && (isMatchComplete || Boolean(match.is_completed))
-            ? computeMatchResult(
-                  inning1.totalRuns,
-                  inning2.totalRuns,
-                  inning2.wickets,
-                  firstBatTeam.name,
-                  firstBowlTeam.name
-              )
-            : null;
+    const naturalComplete = Boolean(inning2 && inning2.isInningsComplete);
+    const lifecycleStatus = resolveMatchLifecycle(match, naturalComplete);
+    const isMatchComplete = lifecycleStatus === 'COMPLETED' || lifecycleStatus === 'NO_RESULT';
 
-    // Cross-innings quick-select suggestions
+    const result: MatchResultSummary | null = isScheduled
+        ? null
+        : isNoResult
+        ? {
+              winner: 'No Result',
+              winnerTeamId: null,
+              margin: '',
+              isTie: false,
+              isNoResult: true,
+              outcome: 'NO_RESULT',
+          }
+        : inning2 && (naturalComplete || isCompletedFlag)
+        ? computeMatchResult(
+              inning1.totalRuns,
+              inning2.totalRuns,
+              inning2.wickets,
+              firstBatTeam.name,
+              firstBowlTeam.name,
+              firstBatTeam.id,
+              firstBowlTeam.id
+          )
+        : null;
+
+    // Cross-innings quick-select suggestions ordered by live involvement then saved squad priority
     const uniquePlayersByIds = (ids: number[]): Player[] => {
         const seen = new Set<number>();
         const list: Player[] = [];
@@ -767,29 +843,36 @@ export function deriveMatchState(params: DeriveMatchParams): MatchDerivedState {
 
     const inning1BowlerSuggestions = uniquePlayersByIds([
         ...inning1.bowledPlayerIds,
-        ...firstBowlTeamPlayers.map((p) => p.id),
+        ...firstBowlSuggestedOrder.map((p) => p.id),
     ]);
 
     const inning2BowlerSuggestions = uniquePlayersByIds([
         ...inning1.battedPlayerIds,
         ...(inning2?.bowledPlayerIds ?? []),
-        ...firstBatTeamPlayers.map((p) => p.id),
+        ...firstBatSuggestedOrder.map((p) => p.id),
     ]);
 
     const inn2BattedSet = new Set(inning2?.battedPlayerIds ?? []);
     const inning2BatterSuggestions = uniquePlayersByIds([
         ...inning1.bowledPlayerIds,
-        ...firstBowlTeamPlayers.map((p) => p.id),
+        ...firstBowlSuggestedOrder.map((p) => p.id),
     ]).filter((p) => !inn2BattedSet.has(p.id));
 
     const activeFieldingSuggestions =
         activeInning === 1 ? inning1BowlerSuggestions : inning2BowlerSuggestions;
 
     const canUndo =
-        deliveries.length > 0 || Boolean(match.inning1_completed) || hasInning2Openers;
+        deliveries.length > 0 ||
+        Boolean(match.inning1_completed) ||
+        hasInning2Openers ||
+        isCompletedFlag ||
+        isNoResult;
 
     return {
         match,
+        lifecycleStatus,
+        isScheduled,
+        isNoResult,
         firstBatTeam,
         firstBowlTeam,
         inning1,
