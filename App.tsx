@@ -17,6 +17,10 @@ import ScorecardScreen from './screens/ScorecardScreen';
 import GraphScreen from './screens/GraphScreen';
 import MatchResultScreen from './screens/MatchResultScreen';
 import ArchivedMatchesScreen from './screens/ArchivedMatchesScreen';
+import TeamRosterScreen from './screens/TeamRosterScreen';
+import ScheduledMatchSetupScreen from './screens/ScheduledMatchSetupScreen';
+import CreateTournamentScreen from './screens/CreateTournamentScreen';
+import TournamentWorkspaceScreen from './screens/TournamentWorkspaceScreen';
 import { APP_FONT_FAMILY } from './constants/colors';
 import { ThemeProvider, useTheme } from './constants/theme';
 import { initDatabase } from './database/db';
@@ -102,6 +106,11 @@ function RootNavigator() {
         <Stack.Screen name="Graph" component={GraphScreen} />
         <Stack.Screen name="MatchResult" component={MatchResultScreen} />
         <Stack.Screen name="ArchivedMatches" component={ArchivedMatchesScreen} />
+        <Stack.Screen name="TeamRoster" component={TeamRosterScreen} />
+        <Stack.Screen name="ScheduledMatchSetup" component={ScheduledMatchSetupScreen} />
+        <Stack.Screen name="CreateTournament" component={CreateTournamentScreen} />
+        <Stack.Screen name="TournamentWorkspace" component={TournamentWorkspaceScreen} />
+        <Stack.Screen name="ManageTeams" component={TeamsScreen} />
       </Stack.Navigator>
     </NavigationContainer>
   );
