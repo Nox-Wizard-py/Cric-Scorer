@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
     Alert,
     KeyboardAvoidingView,
@@ -11,98 +11,290 @@ import {
     TouchableOpacity,
     View,
 } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { MaterialCommunityIcons, MaterialIcons } from '@expo/vector-icons';
-import { db } from '../database/db';
-import { getOrCreatePlayer, normalizePlayerName } from '../database/playerIdentity';
+import {
+    PlayerSelectionInput,
+    createQuickMatch,
+} from '../database/matchRepository';
+import {
+    TeamWithStats,
+    deriveTeamInitials,
+    getTeamRoster,
+    getTeamsWithStats,
+    normalizeTeamName,
+    searchTeamsByName,
+} from '../database/teamRepository';
+import { Player } from '../database/types';
 import { ScreenWrapper } from '../components/ScreenWrapper';
 import { AppHeader } from '../components/AppHeader';
 import { AnimatedSegmentedControl } from '../components/AnimatedSegmentedControl';
+import { OpeningPlayersFields } from '../components/OpeningPlayersFields';
 import { APP_FONT_FAMILY } from '../constants/colors';
 import { useTheme } from '../constants/theme';
 
 const OVERS_PRESETS = ['6', '10', '12', '16', '20'];
+const EMPTY_PLAYER: PlayerSelectionInput = { existingPlayerId: null, name: '' };
+
+interface TeamDraftState {
+    existingTeamId: number | null;
+    existingColor?: string;
+    name: string;
+}
 
 export default function HomeScreen() {
     const navigation = useNavigation<any>();
     const { theme } = useTheme();
 
-    const [hostTeam, setHostTeam] = useState('');
-    const [visitorTeam, setVisitorTeam] = useState('');
+    const [savedTeams, setSavedTeams] = useState<TeamWithStats[]>([]);
+    const [hostSelection, setHostSelection] = useState<TeamDraftState>({
+        existingTeamId: null,
+        name: '',
+    });
+    const [visitorSelection, setVisitorSelection] = useState<TeamDraftState>({
+        existingTeamId: null,
+        name: '',
+    });
+    const [activePickerSide, setActivePickerSide] = useState<'Host' | 'Visitor' | null>(null);
+
     const [tossWinner, setTossWinner] = useState<'Host' | 'Visitor' | null>(null);
     const [optTo, setOptTo] = useState<'Bat' | 'Bowl' | null>(null);
     const [overs, setOvers] = useState('16');
 
     const [showAccountModal, setShowAccountModal] = useState(false);
     const [showPlayerModal, setShowPlayerModal] = useState(false);
-    const [strikerName, setStrikerName] = useState('');
-    const [nonStrikerName, setNonStrikerName] = useState('');
-    const [bowlerName, setBowlerName] = useState('');
+    const [striker, setStriker] = useState<PlayerSelectionInput>(EMPTY_PLAYER);
+    const [nonStriker, setNonStriker] = useState<PlayerSelectionInput>(EMPTY_PLAYER);
+    const [bowler, setBowler] = useState<PlayerSelectionInput>(EMPTY_PLAYER);
+    const [openerError, setOpenerError] = useState<string | null>(null);
 
-    const handleInitialStart = () => {
-        const parsedOvers = parseInt(overs, 10);
-        if (!hostTeam.trim() || !visitorTeam.trim() || !tossWinner || !optTo || !overs || Number.isNaN(parsedOvers) || parsedOvers <= 0) {
-            Alert.alert('Missing Details', 'Enter both team names, toss winner, decision, and valid overs.');
+    const loadSavedTeams = useCallback(() => {
+        try {
+            setSavedTeams(getTeamsWithStats());
+        } catch (e) {
+            console.log('Failed loading saved teams', e);
+        }
+    }, []);
+
+    useFocusEffect(
+        useCallback(() => {
+            loadSavedTeams();
+        }, [loadSavedTeams])
+    );
+
+    const hostTeam = hostSelection.name;
+    const visitorTeam = visitorSelection.name;
+
+    const getExactMatches = (rawName: string): TeamWithStats[] => {
+        const norm = normalizeTeamName(rawName);
+        if (!norm) return [];
+        return savedTeams.filter((t) => normalizeTeamName(t.name) === norm);
+    };
+
+    const hostExactMatches = useMemo(
+        () => (hostSelection.existingTeamId ? [] : getExactMatches(hostTeam)),
+        [hostSelection.existingTeamId, hostTeam, savedTeams]
+    );
+    const visitorExactMatches = useMemo(
+        () => (visitorSelection.existingTeamId ? [] : getExactMatches(visitorTeam)),
+        [visitorSelection.existingTeamId, visitorTeam, savedTeams]
+    );
+
+    const hostSuggestions = useMemo(
+        () => searchTeamsByName(savedTeams, hostSelection.existingTeamId ? '' : hostTeam),
+        [savedTeams, hostTeam, hostSelection.existingTeamId]
+    );
+    const visitorSuggestions = useMemo(
+        () => searchTeamsByName(savedTeams, visitorSelection.existingTeamId ? '' : visitorTeam),
+        [savedTeams, visitorTeam, visitorSelection.existingTeamId]
+    );
+
+    const selectSavedTeam = (side: 'Host' | 'Visitor', team: TeamWithStats) => {
+        const otherId =
+            side === 'Host' ? visitorSelection.existingTeamId : hostSelection.existingTeamId;
+        if (otherId === team.id) {
+            Alert.alert('Same Team Blocked', 'Host and Visitor must be two different teams.');
             return;
         }
+        const draft: TeamDraftState = {
+            existingTeamId: team.id,
+            existingColor: team.logo_color,
+            name: team.name,
+        };
+        if (side === 'Host') {
+            setHostSelection(draft);
+        } else {
+            setVisitorSelection(draft);
+        }
+        setActivePickerSide(null);
+    };
+
+    const openOpeningPlayersModal = (host: TeamDraftState, visitor: TeamDraftState) => {
+        setStriker(EMPTY_PLAYER);
+        setNonStriker(EMPTY_PLAYER);
+        setBowler(EMPTY_PLAYER);
+        setOpenerError(null);
         setShowPlayerModal(true);
     };
 
-    const confirmStartMatch = async () => {
-        if (!strikerName.trim() || !nonStrikerName.trim() || !bowlerName.trim()) {
-            Alert.alert('Missing Players', 'Please enter all three opening player names.');
+    const handleInitialStart = () => {
+        const parsedOvers = parseInt(overs, 10);
+        if (
+            !hostTeam.trim() ||
+            !visitorTeam.trim() ||
+            !tossWinner ||
+            !optTo ||
+            !overs ||
+            Number.isNaN(parsedOvers) ||
+            parsedOvers <= 0
+        ) {
+            Alert.alert('Missing Details', 'Enter both teams, toss winner, decision, and valid overs.');
             return;
         }
-        if (normalizePlayerName(strikerName) === normalizePlayerName(nonStrikerName)) {
-            Alert.alert('Duplicate Batter', 'Striker and Non-Striker must be different players.');
+
+        if (
+            hostSelection.existingTeamId &&
+            visitorSelection.existingTeamId &&
+            hostSelection.existingTeamId === visitorSelection.existingTeamId
+        ) {
+            Alert.alert('Same Team Selected', 'Host and Visitor cannot use the same team.');
+            return;
+        }
+
+        if (
+            !hostSelection.existingTeamId &&
+            !visitorSelection.existingTeamId &&
+            normalizeTeamName(hostTeam) === normalizeTeamName(visitorTeam)
+        ) {
+            Alert.alert('Duplicate Team Name', 'Host and Visitor must be different teams.');
+            return;
+        }
+
+        if (!hostSelection.existingTeamId && hostExactMatches.length > 0) {
+            if (hostExactMatches.length === 1) {
+                const matchTeam = hostExactMatches[0];
+                if (visitorSelection.existingTeamId === matchTeam.id) {
+                    Alert.alert('Same Team Selected', 'Visitor is already using that saved team.');
+                    return;
+                }
+                Alert.alert(
+                    'Saved Team Found',
+                    `"${matchTeam.name}" already exists in Saved Teams (#${matchTeam.id}). Reuse it for Host?`,
+                    [
+                        { text: 'Change Name', style: 'cancel' },
+                        {
+                            text: 'Reuse Existing Team',
+                            onPress: () => {
+                                const updatedHost: TeamDraftState = {
+                                    existingTeamId: matchTeam.id,
+                                    existingColor: matchTeam.logo_color,
+                                    name: matchTeam.name,
+                                };
+                                setHostSelection(updatedHost);
+                                if (visitorSelection.existingTeamId || visitorExactMatches.length === 0) {
+                                    openOpeningPlayersModal(updatedHost, visitorSelection);
+                                }
+                            },
+                        },
+                    ]
+                );
+                return;
+            }
+            setActivePickerSide('Host');
+            Alert.alert(
+                'Multiple Saved Teams Match',
+                'Select which existing Host team record to reuse from the list below the input.'
+            );
+            return;
+        }
+
+        if (!visitorSelection.existingTeamId && visitorExactMatches.length > 0) {
+            if (visitorExactMatches.length === 1) {
+                const matchTeam = visitorExactMatches[0];
+                if (hostSelection.existingTeamId === matchTeam.id) {
+                    Alert.alert('Same Team Selected', 'Host is already using that saved team.');
+                    return;
+                }
+                Alert.alert(
+                    'Saved Team Found',
+                    `"${matchTeam.name}" already exists in Saved Teams (#${matchTeam.id}). Reuse it for Visitor?`,
+                    [
+                        { text: 'Change Name', style: 'cancel' },
+                        {
+                            text: 'Reuse Existing Team',
+                            onPress: () => {
+                                const updatedVisitor: TeamDraftState = {
+                                    existingTeamId: matchTeam.id,
+                                    existingColor: matchTeam.logo_color,
+                                    name: matchTeam.name,
+                                };
+                                setVisitorSelection(updatedVisitor);
+                                openOpeningPlayersModal(hostSelection, updatedVisitor);
+                            },
+                        },
+                    ]
+                );
+                return;
+            }
+            setActivePickerSide('Visitor');
+            Alert.alert(
+                'Multiple Saved Teams Match',
+                'Select which existing Visitor team record to reuse from the list below the input.'
+            );
+            return;
+        }
+
+        openOpeningPlayersModal(hostSelection, visitorSelection);
+    };
+
+    const firstBatSide: 'Host' | 'Visitor' =
+        optTo === 'Bat'
+            ? tossWinner || 'Host'
+            : tossWinner === 'Host'
+            ? 'Visitor'
+            : 'Host';
+    const firstBatTeamDraft = firstBatSide === 'Host' ? hostSelection : visitorSelection;
+    const firstBowlTeamDraft = firstBatSide === 'Host' ? visitorSelection : hostSelection;
+
+    const battingRoster: Player[] = useMemo(() => {
+        if (!showPlayerModal || !firstBatTeamDraft.existingTeamId) return [];
+        return getTeamRoster(firstBatTeamDraft.existingTeamId);
+    }, [showPlayerModal, firstBatTeamDraft.existingTeamId]);
+
+    const bowlingRoster: Player[] = useMemo(() => {
+        if (!showPlayerModal || !firstBowlTeamDraft.existingTeamId) return [];
+        return getTeamRoster(firstBowlTeamDraft.existingTeamId);
+    }, [showPlayerModal, firstBowlTeamDraft.existingTeamId]);
+
+    const confirmStartMatch = async () => {
+        if (!tossWinner || !optTo) return;
+        const parsedOvers = parseInt(overs, 10);
+        const res = createQuickMatch({
+            hostTeam: {
+                existingTeamId: hostSelection.existingTeamId,
+                name: hostSelection.name,
+            },
+            visitorTeam: {
+                existingTeamId: visitorSelection.existingTeamId,
+                name: visitorSelection.name,
+            },
+            tossWinner,
+            optTo,
+            overs: parsedOvers,
+            striker,
+            nonStriker,
+            bowler,
+            fallbackTeamColor: theme.scoreboxBg,
+        });
+
+        if (!res.ok) {
+            setOpenerError(res.message);
             return;
         }
 
         setShowPlayerModal(false);
-
-        try {
-            const insertTeam = (name: string) => {
-                const result = db.runSync('INSERT INTO Teams (name, logo_color) VALUES (?, ?)', name.trim(), theme.scoreboxBg);
-                return result.lastInsertRowId;
-            };
-
-            const homeTeamId = insertTeam(hostTeam);
-            const awayTeamId = insertTeam(visitorTeam);
-            const tossWinnerId = tossWinner === 'Host' ? homeTeamId : awayTeamId;
-
-            const result = db.runSync(
-                `INSERT INTO Matches (
-          tournament_id, home_team_id, away_team_id, toss_winner_id, opt_to, overs, is_completed
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-                null,
-                homeTeamId,
-                awayTeamId,
-                tossWinnerId,
-                optTo,
-                parseInt(overs, 10),
-                0
-            );
-
-            const matchId = result.lastInsertRowId;
-
-            let batTeamId: number, bowlTeamId: number;
-            if (optTo === 'Bat') {
-                batTeamId = tossWinner === 'Host' ? homeTeamId : awayTeamId;
-                bowlTeamId = tossWinner === 'Host' ? awayTeamId : homeTeamId;
-            } else {
-                batTeamId = tossWinner === 'Host' ? awayTeamId : homeTeamId;
-                bowlTeamId = tossWinner === 'Host' ? homeTeamId : awayTeamId;
-            }
-
-            getOrCreatePlayer(batTeamId, strikerName);
-            getOrCreatePlayer(batTeamId, nonStrikerName);
-            getOrCreatePlayer(bowlTeamId, bowlerName);
-
-            navigation.navigate('Scoring', { matchId });
-        } catch (error) {
-            console.error(error);
-            Alert.alert('Error', 'Failed to start match');
-        }
+        loadSavedTeams();
+        navigation.navigate('Scoring', { matchId: res.data.matchId });
     };
 
     const accountMenuItems: Array<{
@@ -171,27 +363,269 @@ export default function HomeScreen() {
                                 { backgroundColor: theme.surface, borderColor: theme.border },
                             ]}
                         >
-                            <View style={styles.inputRow}>
-                                <Text style={[styles.inputTag, { color: theme.textSecondary }]}>HOST</Text>
-                                <TextInput
-                                    style={[styles.solidInput, { color: theme.textPrimary }]}
-                                    placeholder="Host team name"
-                                    placeholderTextColor={theme.textPlaceholder}
-                                    value={hostTeam}
-                                    onChangeText={setHostTeam}
-                                />
-                            </View>
-                            <View style={[styles.solidSeparator, { backgroundColor: theme.borderSubtle }]} />
-                            <View style={styles.inputRow}>
-                                <Text style={[styles.inputTag, { color: theme.textSecondary }]}>VISITOR</Text>
-                                <TextInput
-                                    style={[styles.solidInput, { color: theme.textPrimary }]}
-                                    placeholder="Visitor team name"
-                                    placeholderTextColor={theme.textPlaceholder}
-                                    value={visitorTeam}
-                                    onChangeText={setVisitorTeam}
-                                />
-                            </View>
+                            {(['Host', 'Visitor'] as const).map((side, rowIdx) => {
+                                const sel = side === 'Host' ? hostSelection : visitorSelection;
+                                const otherId =
+                                    side === 'Host'
+                                        ? visitorSelection.existingTeamId
+                                        : hostSelection.existingTeamId;
+                                const exactMatches =
+                                    side === 'Host' ? hostExactMatches : visitorExactMatches;
+                                const suggestions =
+                                    side === 'Host' ? hostSuggestions : visitorSuggestions;
+                                const isPickerOpen = activePickerSide === side;
+
+                                return (
+                                    <React.Fragment key={side}>
+                                        {rowIdx > 0 && (
+                                            <View
+                                                style={[
+                                                    styles.solidSeparator,
+                                                    { backgroundColor: theme.borderSubtle },
+                                                ]}
+                                            />
+                                        )}
+                                        <View style={styles.teamRowWrap}>
+                                            <View style={styles.inputRow}>
+                                                <Text style={[styles.inputTag, { color: theme.textSecondary }]}>
+                                                    {side === 'Host' ? 'HOST' : 'VISITOR'}
+                                                </Text>
+                                                {sel.existingTeamId ? (
+                                                    <View style={styles.selectedTeamRow}>
+                                                        <View
+                                                            style={[
+                                                                styles.miniAvatar,
+                                                                {
+                                                                    backgroundColor:
+                                                                        sel.existingColor ||
+                                                                        theme.scoreboxBg,
+                                                                },
+                                                            ]}
+                                                        >
+                                                            <Text
+                                                                style={[
+                                                                    styles.miniAvatarText,
+                                                                    { color: theme.onPrimary },
+                                                                ]}
+                                                            >
+                                                                {deriveTeamInitials(sel.name)}
+                                                            </Text>
+                                                        </View>
+                                                        <Text
+                                                            style={[
+                                                                styles.selectedTeamName,
+                                                                { color: theme.textPrimary },
+                                                            ]}
+                                                            numberOfLines={1}
+                                                        >
+                                                            {sel.name}
+                                                        </Text>
+                                                        <TouchableOpacity
+                                                            onPress={() => {
+                                                                const reset: TeamDraftState = {
+                                                                    existingTeamId: null,
+                                                                    name: '',
+                                                                };
+                                                                if (side === 'Host') {
+                                                                    setHostSelection(reset);
+                                                                } else {
+                                                                    setVisitorSelection(reset);
+                                                                }
+                                                            }}
+                                                            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                                                            accessibilityRole="button"
+                                                            accessibilityLabel={`Clear selected ${side.toLowerCase()} team`}
+                                                        >
+                                                            <MaterialCommunityIcons
+                                                                name="close-circle"
+                                                                size={20}
+                                                                color={theme.textSecondary}
+                                                            />
+                                                        </TouchableOpacity>
+                                                    </View>
+                                                ) : (
+                                                    <>
+                                                        <TextInput
+                                                            style={[
+                                                                styles.solidInput,
+                                                                { color: theme.textPrimary },
+                                                            ]}
+                                                            placeholder={
+                                                                side === 'Host'
+                                                                    ? 'Host team name'
+                                                                    : 'Visitor team name'
+                                                            }
+                                                            placeholderTextColor={
+                                                                theme.textPlaceholder
+                                                            }
+                                                            value={sel.name}
+                                                            onFocus={() => setActivePickerSide(side)}
+                                                            onChangeText={(text) => {
+                                                                const next: TeamDraftState = {
+                                                                    existingTeamId: null,
+                                                                    name: text,
+                                                                };
+                                                                if (side === 'Host') {
+                                                                    setHostSelection(next);
+                                                                } else {
+                                                                    setVisitorSelection(next);
+                                                                }
+                                                                setActivePickerSide(side);
+                                                            }}
+                                                        />
+                                                        {savedTeams.length > 0 && (
+                                                            <TouchableOpacity
+                                                                onPress={() =>
+                                                                    setActivePickerSide(
+                                                                        isPickerOpen ? null : side
+                                                                    )
+                                                                }
+                                                                hitSlop={{
+                                                                    top: 6,
+                                                                    bottom: 6,
+                                                                    left: 6,
+                                                                    right: 6,
+                                                                }}
+                                                                style={[
+                                                                    styles.savedToggleBtn,
+                                                                    {
+                                                                        backgroundColor: isPickerOpen
+                                                                            ? theme.primaryContainer
+                                                                            : theme.surfaceSubtle,
+                                                                        borderColor: isPickerOpen
+                                                                            ? theme.primary
+                                                                            : theme.border,
+                                                                    },
+                                                                ]}
+                                                                accessibilityRole="button"
+                                                                accessibilityLabel={`Choose saved ${side.toLowerCase()} team`}
+                                                            >
+                                                                <Text
+                                                                    style={[
+                                                                        styles.savedToggleText,
+                                                                        {
+                                                                            color: isPickerOpen
+                                                                                ? theme.onPrimaryContainer
+                                                                                : theme.textSecondary,
+                                                                        },
+                                                                    ]}
+                                                                >
+                                                                    Saved
+                                                                </Text>
+                                                            </TouchableOpacity>
+                                                        )}
+                                                    </>
+                                                )}
+                                            </View>
+
+                                            {!sel.existingTeamId && exactMatches.length === 1 && (
+                                                <TouchableOpacity
+                                                    onPress={() =>
+                                                        selectSavedTeam(side, exactMatches[0])
+                                                    }
+                                                    disabled={otherId === exactMatches[0].id}
+                                                    activeOpacity={0.8}
+                                                    style={[
+                                                        styles.reusePromptRow,
+                                                        {
+                                                            backgroundColor: theme.primaryContainer,
+                                                            borderColor: theme.primary,
+                                                            opacity:
+                                                                otherId === exactMatches[0].id
+                                                                    ? 0.5
+                                                                    : 1,
+                                                        },
+                                                    ]}
+                                                >
+                                                    <Text
+                                                        style={[
+                                                            styles.reusePromptText,
+                                                            { color: theme.onPrimaryContainer },
+                                                        ]}
+                                                        numberOfLines={1}
+                                                    >
+                                                        {otherId === exactMatches[0].id
+                                                            ? `"${exactMatches[0].name}" is selected on the other side`
+                                                            : `Saved team "${exactMatches[0].name}" · Tap to reuse`}
+                                                    </Text>
+                                                </TouchableOpacity>
+                                            )}
+
+                                            {!sel.existingTeamId &&
+                                                savedTeams.length > 0 &&
+                                                (isPickerOpen || exactMatches.length > 1) &&
+                                                suggestions.length > 0 && (
+                                                    <ScrollView
+                                                        horizontal
+                                                        showsHorizontalScrollIndicator={false}
+                                                        keyboardShouldPersistTaps="handled"
+                                                        contentContainerStyle={
+                                                            styles.teamSuggestRow
+                                                        }
+                                                    >
+                                                        {suggestions.map((team) => {
+                                                            const disabled = otherId === team.id;
+                                                            return (
+                                                                <TouchableOpacity
+                                                                    key={team.id}
+                                                                    disabled={disabled}
+                                                                    onPress={() =>
+                                                                        selectSavedTeam(side, team)
+                                                                    }
+                                                                    activeOpacity={0.8}
+                                                                    style={[
+                                                                        styles.teamSuggestChip,
+                                                                        {
+                                                                            backgroundColor:
+                                                                                theme.surfaceSubtle,
+                                                                            borderColor:
+                                                                                theme.border,
+                                                                            opacity: disabled
+                                                                                ? 0.4
+                                                                                : 1,
+                                                                        },
+                                                                    ]}
+                                                                >
+                                                                    <View
+                                                                        style={[
+                                                                            styles.chipDot,
+                                                                            {
+                                                                                backgroundColor:
+                                                                                    team.logo_color ||
+                                                                                    theme.scoreboxBg,
+                                                                            },
+                                                                        ]}
+                                                                    />
+                                                                    <Text
+                                                                        style={[
+                                                                            styles.teamSuggestName,
+                                                                            {
+                                                                                color: theme.textPrimary,
+                                                                            },
+                                                                        ]}
+                                                                    >
+                                                                        {team.name}
+                                                                    </Text>
+                                                                    <Text
+                                                                        style={[
+                                                                            styles.teamSuggestMeta,
+                                                                            styles.tabularNum,
+                                                                            {
+                                                                                color: theme.textSecondary,
+                                                                            },
+                                                                        ]}
+                                                                    >
+                                                                        {team.playerCount}p
+                                                                    </Text>
+                                                                </TouchableOpacity>
+                                                            );
+                                                        })}
+                                                    </ScrollView>
+                                                )}
+                                        </View>
+                                    </React.Fragment>
+                                );
+                            })}
                         </View>
                     </View>
 
@@ -313,77 +747,64 @@ export default function HomeScreen() {
                     style={[styles.modalOverlay, { backgroundColor: theme.modalOverlay }]}
                     behavior={Platform.OS === 'ios' ? 'padding' : undefined}
                 >
-                    <View
-                        style={[
-                            styles.modalContent,
-                            { backgroundColor: theme.surface, borderColor: theme.border },
-                        ]}
+                    <ScrollView
+                        contentContainerStyle={styles.modalScrollCenter}
+                        keyboardShouldPersistTaps="handled"
+                        showsVerticalScrollIndicator={false}
                     >
-                        <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>Opening Players</Text>
-
-                        <Text style={[styles.modalLabel, { color: theme.textSecondary }]}>STRIKER</Text>
-                        <TextInput
+                        <View
                             style={[
-                                styles.modalInput,
-                                {
-                                    backgroundColor: theme.surfaceSubtle,
-                                    borderColor: theme.border,
-                                    color: theme.textPrimary,
-                                },
+                                styles.modalContent,
+                                { backgroundColor: theme.surface, borderColor: theme.border },
                             ]}
-                            value={strikerName}
-                            onChangeText={setStrikerName}
-                            placeholder="Enter striker name"
-                            placeholderTextColor={theme.textPlaceholder}
-                        />
-
-                        <Text style={[styles.modalLabel, { color: theme.textSecondary }]}>NON-STRIKER</Text>
-                        <TextInput
-                            style={[
-                                styles.modalInput,
-                                {
-                                    backgroundColor: theme.surfaceSubtle,
-                                    borderColor: theme.border,
-                                    color: theme.textPrimary,
-                                },
-                            ]}
-                            value={nonStrikerName}
-                            onChangeText={setNonStrikerName}
-                            placeholder="Enter non-striker name"
-                            placeholderTextColor={theme.textPlaceholder}
-                        />
-
-                        <Text style={[styles.modalLabel, { color: theme.textSecondary }]}>OPENING BOWLER</Text>
-                        <TextInput
-                            style={[
-                                styles.modalInput,
-                                {
-                                    backgroundColor: theme.surfaceSubtle,
-                                    borderColor: theme.border,
-                                    color: theme.textPrimary,
-                                },
-                            ]}
-                            value={bowlerName}
-                            onChangeText={setBowlerName}
-                            placeholder="Enter bowler name"
-                            placeholderTextColor={theme.textPlaceholder}
-                        />
-
-                        <TouchableOpacity
-                            style={[styles.primaryCta, { backgroundColor: theme.primary, marginTop: 8 }]}
-                            onPress={confirmStartMatch}
-                            activeOpacity={0.85}
                         >
-                            <Text style={[styles.primaryCtaText, { color: theme.onPrimary }]}>BEGIN SCORING</Text>
-                        </TouchableOpacity>
+                            <Text style={[styles.modalTitle, { color: theme.textPrimary }]}>
+                                Opening Players
+                            </Text>
 
-                        <TouchableOpacity
-                            style={styles.modalCancel}
-                            onPress={() => setShowPlayerModal(false)}
-                        >
-                            <Text style={[styles.modalCancelText, { color: theme.textSecondary }]}>Cancel</Text>
-                        </TouchableOpacity>
-                    </View>
+                            <OpeningPlayersFields
+                                battingTeamName={firstBatTeamDraft.name || 'Batting'}
+                                bowlingTeamName={firstBowlTeamDraft.name || 'Bowling'}
+                                battingRoster={battingRoster}
+                                bowlingRoster={bowlingRoster}
+                                striker={striker}
+                                nonStriker={nonStriker}
+                                bowler={bowler}
+                                onChangeStriker={(v) => {
+                                    setOpenerError(null);
+                                    setStriker(v);
+                                }}
+                                onChangeNonStriker={(v) => {
+                                    setOpenerError(null);
+                                    setNonStriker(v);
+                                }}
+                                onChangeBowler={(v) => {
+                                    setOpenerError(null);
+                                    setBowler(v);
+                                }}
+                                error={openerError}
+                            />
+
+                            <TouchableOpacity
+                                style={[styles.primaryCta, { backgroundColor: theme.primary, marginTop: 14 }]}
+                                onPress={confirmStartMatch}
+                                activeOpacity={0.85}
+                            >
+                                <Text style={[styles.primaryCtaText, { color: theme.onPrimary }]}>
+                                    BEGIN SCORING
+                                </Text>
+                            </TouchableOpacity>
+
+                            <TouchableOpacity
+                                style={styles.modalCancel}
+                                onPress={() => setShowPlayerModal(false)}
+                            >
+                                <Text style={[styles.modalCancelText, { color: theme.textSecondary }]}>
+                                    Cancel
+                                </Text>
+                            </TouchableOpacity>
+                        </View>
+                    </ScrollView>
                 </KeyboardAvoidingView>
             </Modal>
 
@@ -535,6 +956,92 @@ const styles = StyleSheet.create({
     },
     solidSeparator: {
         height: 1,
+    },
+    teamRowWrap: {
+        paddingBottom: 2,
+    },
+    selectedTeamRow: {
+        flex: 1,
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        paddingVertical: 10,
+    },
+    miniAvatar: {
+        width: 28,
+        height: 28,
+        borderRadius: 7,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    miniAvatarText: {
+        fontFamily: APP_FONT_FAMILY,
+        fontSize: 11,
+        fontWeight: '900',
+    },
+    selectedTeamName: {
+        flex: 1,
+        fontFamily: APP_FONT_FAMILY,
+        fontSize: 16,
+        fontWeight: '700',
+    },
+    savedToggleBtn: {
+        borderRadius: 8,
+        borderWidth: 1,
+        paddingHorizontal: 10,
+        paddingVertical: 6,
+        marginLeft: 6,
+    },
+    savedToggleText: {
+        fontFamily: APP_FONT_FAMILY,
+        fontSize: 12,
+        fontWeight: '800',
+    },
+    reusePromptRow: {
+        marginHorizontal: 14,
+        marginBottom: 10,
+        borderRadius: 8,
+        borderWidth: 1,
+        paddingHorizontal: 10,
+        paddingVertical: 8,
+    },
+    reusePromptText: {
+        fontFamily: APP_FONT_FAMILY,
+        fontSize: 12,
+        fontWeight: '700',
+    },
+    teamSuggestRow: {
+        paddingHorizontal: 14,
+        paddingBottom: 10,
+        gap: 8,
+    },
+    teamSuggestChip: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        borderRadius: 999,
+        borderWidth: 1,
+        paddingHorizontal: 10,
+        minHeight: 34,
+        gap: 6,
+    },
+    chipDot: {
+        width: 8,
+        height: 8,
+        borderRadius: 999,
+    },
+    teamSuggestName: {
+        fontFamily: APP_FONT_FAMILY,
+        fontSize: 13,
+        fontWeight: '700',
+    },
+    teamSuggestMeta: {
+        fontFamily: APP_FONT_FAMILY,
+        fontSize: 11,
+        fontWeight: '700',
+    },
+    modalScrollCenter: {
+        flexGrow: 1,
+        justifyContent: 'center',
     },
     presetRow: {
         flexDirection: 'row',
