@@ -182,20 +182,29 @@ assert.ok(state.inning2BowlerSuggestions.some((p) => p.id === 103 && p.team_id =
 assert.ok(!state.inning2BatterSuggestions.some((p) => p.id === 201), '201 already batting in 2nd innings');
 assert.ok(!state.inning2BatterSuggestions.some((p) => p.id === 202), '202 already batting in 2nd innings');
 
-assert.deepEqual(computeMatchResult(50, 51, 3, 'Tigers', 'Lions'), {
+assert.deepEqual(computeMatchResult(50, 51, 3, 'Tigers', 'Lions', 1, 2), {
     winner: 'Lions',
+    winnerTeamId: 2,
     margin: 'by 7 wickets',
     isTie: false,
+    isNoResult: false,
+    outcome: 'WIN',
 });
-assert.deepEqual(computeMatchResult(50, 42, 6, 'Tigers', 'Lions'), {
+assert.deepEqual(computeMatchResult(50, 42, 6, 'Tigers', 'Lions', 1, 2), {
     winner: 'Tigers',
+    winnerTeamId: 1,
     margin: 'by 8 runs',
     isTie: false,
+    isNoResult: false,
+    outcome: 'WIN',
 });
-assert.deepEqual(computeMatchResult(50, 50, 10, 'Tigers', 'Lions'), {
+assert.deepEqual(computeMatchResult(50, 50, 10, 'Tigers', 'Lions', 1, 2), {
     winner: 'Match Tied',
+    winnerTeamId: null,
     margin: '',
     isTie: true,
+    isNoResult: false,
+    outcome: 'TIE',
 });
 
 // 5. Wide + No-Ball + 10-wicket All Out + Automatic 2nd Innings Chase Win
@@ -248,7 +257,14 @@ state = deriveMatchState({
     deliveries: chaseWinDeliveries,
 });
 assert.equal(state.isMatchComplete, true);
-assert.deepEqual(state.result, { winner: 'Lions', margin: 'by 10 wickets', isTie: false });
+assert.deepEqual(state.result, {
+    winner: 'Lions',
+    winnerTeamId: 2,
+    margin: 'by 10 wickets',
+    isTie: false,
+    isNoResult: false,
+    outcome: 'WIN',
+});
 
 // 6. Scorecard dismissals, Strike Rate, Fall of Wickets & Over-by-Over Breakdown
 assert.equal(formatStrikeRate(45, 25), '180.00');
@@ -337,5 +353,129 @@ const maidenState = deriveMatchState({
 });
 assert.equal(maidenState.inning1.oversHistory[0].runs, 0);
 assert.equal(maidenState.inning1.oversHistory[0].wickets, 2);
+
+// 7. Phase 2: Explicit 1st-Innings Openers, Legacy Delivery Reconstruction, Same-Name ID Resolution & Lifecycle
+const prioritizedPlayers: Player[] = [
+    { id: 101, name: 'Rohit', team_id: 1, sort_order: 3 },
+    { id: 102, name: 'Gill', team_id: 1, sort_order: 2 },
+    { id: 103, name: 'Virat', team_id: 1, sort_order: 1 },
+    { id: 201, name: 'Starc', team_id: 2, sort_order: 2 },
+    { id: 202, name: 'Cummins', team_id: 2, sort_order: 1 },
+];
+const explicitOpenersMatch: Match = {
+    ...baseMatch,
+    status: 'LIVE',
+    inning1_striker_id: 102,
+    inning1_non_striker_id: 103,
+    inning1_bowler_id: 201,
+};
+const preDeliveryExplicit = deriveMatchState({
+    match: explicitOpenersMatch,
+    homeTeam,
+    awayTeam,
+    players: prioritizedPlayers,
+    deliveries: [],
+});
+assert.equal(preDeliveryExplicit.inning1.strikerId, 102);
+assert.equal(preDeliveryExplicit.inning1.nonStrikerId, 103);
+assert.equal(preDeliveryExplicit.inning1.currentBowlerId, 201);
+assert.equal(preDeliveryExplicit.lifecycleStatus, 'LIVE');
+
+// Changing squad priority must not alter historical match openers
+const reorderedPlayers = prioritizedPlayers.map((p) =>
+    p.id === 101 ? { ...p, sort_order: 1 } : p.id === 103 ? { ...p, sort_order: 3 } : p
+);
+const afterPriorityShift = deriveMatchState({
+    match: explicitOpenersMatch,
+    homeTeam,
+    awayTeam,
+    players: reorderedPlayers,
+    deliveries: [],
+});
+assert.equal(afterPriorityShift.inning1.strikerId, 102);
+assert.equal(afterPriorityShift.inning1.nonStrikerId, 103);
+
+// Legacy reconstruction without inning1_*_id reconstructs from delivery 1 reliably
+const legacyDeliveryReconstruct = deriveMatchState({
+    match: baseMatch,
+    homeTeam,
+    awayTeam,
+    players: reorderedPlayers,
+    deliveries: [d({ id: 1, batsman_id: 103, non_striker_id: 102, bowler_id: 202, runs: 4 })],
+});
+assert.equal(legacyDeliveryReconstruct.inning1.batterStats[103].runs, 4);
+assert.equal(legacyDeliveryReconstruct.inning1.bowlerStats[202].runsConceded, 4);
+
+// Identical display team names with distinct IDs resolve winnerTeamId unambiguously
+const dupHome: Team = { id: 10, name: 'Tigers', logo_color: '#162B40' };
+const dupAway: Team = { id: 20, name: 'Tigers', logo_color: '#2563EB' };
+const dupPlayers: Player[] = [
+    { id: 1001, name: 'H1', team_id: 10 },
+    { id: 1002, name: 'H2', team_id: 10 },
+    { id: 2001, name: 'A1', team_id: 20 },
+    { id: 2002, name: 'A2', team_id: 20 },
+];
+const sameNameResult = deriveMatchState({
+    match: {
+        ...baseMatch,
+        home_team_id: 10,
+        away_team_id: 20,
+        toss_winner_id: 10,
+        opt_to: 'Bat',
+        is_completed: 1,
+        status: 'COMPLETED',
+        inning1_completed: 1,
+        inning1_striker_id: 1001,
+        inning1_non_striker_id: 1002,
+        inning1_bowler_id: 2001,
+        inning2_striker_id: 2001,
+        inning2_non_striker_id: 2002,
+        inning2_bowler_id: 1001,
+    },
+    homeTeam: dupHome,
+    awayTeam: dupAway,
+    players: dupPlayers,
+    deliveries: [
+        d({ id: 1, inning: 1, batsman_id: 1001, non_striker_id: 1002, bowler_id: 2001, runs: 2 }),
+        d({ id: 2, inning: 2, batsman_id: 2001, non_striker_id: 2002, bowler_id: 1001, runs: 6 }),
+    ],
+});
+assert.equal(sameNameResult.result?.winnerTeamId, 20, 'ID-based winner must pick away team #20 even when names match');
+assert.equal(sameNameResult.result?.winner, 'Tigers');
+assert.equal(sameNameResult.result?.margin, 'by 10 wickets');
+
+// Scheduled and No-Result states
+const scheduledState = deriveMatchState({
+    match: {
+        ...baseMatch,
+        toss_winner_id: null,
+        opt_to: null,
+        status: 'SCHEDULED',
+    },
+    homeTeam,
+    awayTeam,
+    players,
+    deliveries: [],
+});
+assert.equal(scheduledState.isScheduled, true);
+assert.equal(scheduledState.lifecycleStatus, 'SCHEDULED');
+assert.equal(scheduledState.result, null);
+
+const noResultState = deriveMatchState({
+    match: {
+        ...baseMatch,
+        status: 'NO_RESULT',
+        is_completed: 1,
+    },
+    homeTeam,
+    awayTeam,
+    players,
+    deliveries: [d({ id: 1, runs: 4 })],
+});
+assert.equal(noResultState.lifecycleStatus, 'NO_RESULT');
+assert.equal(noResultState.isMatchComplete, true);
+assert.equal(noResultState.result?.isNoResult, true);
+assert.equal(noResultState.result?.winnerTeamId, null);
+assert.equal(noResultState.canUndo, true);
 
 console.log('ALL_SCORING_ENGINE_CHECKS_PASSED');
