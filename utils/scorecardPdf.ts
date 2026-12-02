@@ -103,12 +103,17 @@ const renderInningsHtml = (innings: InningsDerivedState, heading: string): strin
 
 export function buildScorecardHtml(matchState: MatchDerivedState): string {
     const { match, firstBatTeam, firstBowlTeam, inning1, inning2, result } = matchState;
-    const tossWinner = match.toss_winner_id === firstBatTeam.id ? firstBatTeam.name : firstBowlTeam.name;
+    const tossWinner =
+        match.toss_winner_id === firstBatTeam.id ? firstBatTeam.name : firstBowlTeam.name;
     const statusText = result
-        ? result.isTie
+        ? result.isNoResult
+            ? 'Match Ended · No Result'
+            : result.isTie
             ? 'Match Tied'
             : `${result.winner} won ${result.margin}`
-        : `${tossWinner} won the toss and opted to ${match.opt_to} first.`;
+        : match.toss_winner_id && match.opt_to
+        ? `${tossWinner} won the toss and opted to ${match.opt_to} first.`
+        : 'Match scheduled · Awaiting toss';
 
     return `<!DOCTYPE html>
 <html>
