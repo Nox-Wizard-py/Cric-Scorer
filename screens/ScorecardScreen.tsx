@@ -107,9 +107,13 @@ export default function ScorecardScreen() {
 
     const getStatusBannerText = (state: MatchDerivedState): string => {
         if (state.result) {
+            if (state.result.isNoResult) return 'Match Ended · No Result';
             return state.result.isTie
                 ? 'Match Tied'
                 : `${state.result.winner} won ${state.result.margin}`;
+        }
+        if (state.match.toss_winner_id == null || !state.match.opt_to) {
+            return 'Match scheduled · Awaiting toss';
         }
         const tossWinnerName =
             state.match.toss_winner_id === state.firstBatTeam.id
