@@ -33,9 +33,10 @@ export default function MatchResultScreen() {
     const insets = useSafeAreaInsets();
     const { theme } = useTheme();
     const { width: winWidth, height: winHeight } = useWindowDimensions();
-    const { matchId, winner, margin } = route.params || {
+    const { matchId, winner, winnerTeamId: paramWinnerTeamId, margin } = route.params || {
         matchId: undefined,
         winner: 'Match Complete',
+        winnerTeamId: null,
         margin: '',
     };
 
@@ -88,12 +89,19 @@ export default function MatchResultScreen() {
     );
 
     const displayWinner = matchState?.result?.winner || winner || 'Match Complete';
+    const winnerTeamId = matchState?.result?.winnerTeamId ?? paramWinnerTeamId ?? null;
     const displayMargin = matchState?.result ? matchState.result.margin : margin || '';
     const isTie = matchState?.result?.isTie ?? displayWinner === 'Match Tied';
-    const showConfetti = !isTie && !reduceMotion;
+    const isNoResult = matchState?.result?.isNoResult ?? displayWinner === 'No Result';
+    const showConfetti = !isTie && !isNoResult && !reduceMotion;
 
     const renderInningsRow = (innings: InningsDerivedState) => {
-        const isWinningTeam = !isTie && innings.battingTeam.name === displayWinner;
+        const isWinningTeam =
+            !isTie &&
+            !isNoResult &&
+            (winnerTeamId !== null
+                ? innings.battingTeam.id === winnerTeamId
+                : innings.battingTeam.name === displayWinner);
         return (
             <View
                 key={innings.inning}
@@ -174,7 +182,7 @@ export default function MatchResultScreen() {
                         >
                             <View style={styles.trophyRing}>
                                 <MaterialCommunityIcons
-                                    name={isTie ? 'handshake-outline' : 'trophy'}
+                                    name={isNoResult ? 'weather-pouring' : isTie ? 'handshake-outline' : 'trophy'}
                                     size={40}
                                     color={theme.warning}
                                 />
@@ -183,10 +191,10 @@ export default function MatchResultScreen() {
                             <Text
                                 style={[
                                     styles.statusEyebrow,
-                                    { color: isTie ? theme.scoreboxMuted : theme.scoreAccent },
+                                    { color: isTie || isNoResult ? theme.scoreboxMuted : theme.scoreAccent },
                                 ]}
                             >
-                                {isTie ? 'MATCH TIED' : 'MATCH WINNER'}
+                                {isNoResult ? 'MATCH ENDED' : isTie ? 'MATCH TIED' : 'MATCH WINNER'}
                             </Text>
 
                             <Text style={[styles.winnerName, { color: theme.scoreboxText }]}>
@@ -202,7 +210,7 @@ export default function MatchResultScreen() {
                             ) : (
                                 <View style={[styles.marginPill, styles.tiePill]}>
                                     <Text style={[styles.marginPillText, { color: theme.scoreboxMuted }]}>
-                                        Scores Level
+                                        {isNoResult ? 'No Official Result' : 'Scores Level'}
                                     </Text>
                                 </View>
                             )}
