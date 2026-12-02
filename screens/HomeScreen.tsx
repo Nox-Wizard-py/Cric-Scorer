@@ -33,6 +33,7 @@ export default function HomeScreen() {
     const [optTo, setOptTo] = useState<'Bat' | 'Bowl' | null>(null);
     const [overs, setOvers] = useState('16');
 
+    const [showAccountModal, setShowAccountModal] = useState(false);
     const [showPlayerModal, setShowPlayerModal] = useState(false);
     const [strikerName, setStrikerName] = useState('');
     const [nonStrikerName, setNonStrikerName] = useState('');
@@ -104,9 +105,53 @@ export default function HomeScreen() {
         }
     };
 
+    const accountMenuItems: Array<{
+        key: string;
+        label: string;
+        subtitle: string;
+        iconName: keyof typeof MaterialCommunityIcons.glyphMap;
+        onPress: () => void;
+    }> = [
+        {
+            key: 'archived-matches',
+            label: 'Archived Matches',
+            subtitle: 'View and manage archived matches',
+            iconName: 'archive-outline',
+            onPress: () => {
+                setShowAccountModal(false);
+                navigation.navigate('ArchivedMatches');
+            },
+        },
+    ];
+
     return (
         <ScreenWrapper noPadding>
-            <AppHeader title="New Match" subtitle="Quick fixture · Offline SQLite" />
+            <AppHeader
+                title="New Match"
+                subtitle="Quick fixture · Offline SQLite"
+                rightAction={
+                    <TouchableOpacity
+                        onPress={() => setShowAccountModal(true)}
+                        style={[
+                            styles.headerIconBtn,
+                            {
+                                backgroundColor: theme.headerSubtle,
+                                borderColor: theme.border,
+                            },
+                        ]}
+                        hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
+                        activeOpacity={0.75}
+                        accessibilityRole="button"
+                        accessibilityLabel="Open account menu"
+                    >
+                        <MaterialCommunityIcons
+                            name="account-circle-outline"
+                            size={22}
+                            color={theme.headerText}
+                        />
+                    </TouchableOpacity>
+                }
+            />
 
             <KeyboardAvoidingView
                 style={styles.flex}
@@ -341,6 +386,97 @@ export default function HomeScreen() {
                     </View>
                 </KeyboardAvoidingView>
             </Modal>
+
+            {/* Account Menu Dialogue */}
+            <Modal
+                visible={showAccountModal}
+                animationType="fade"
+                transparent
+                onRequestClose={() => setShowAccountModal(false)}
+            >
+                <TouchableOpacity
+                    activeOpacity={1}
+                    onPress={() => setShowAccountModal(false)}
+                    style={[styles.modalOverlay, { backgroundColor: theme.modalOverlay }]}
+                >
+                    <View
+                        onStartShouldSetResponder={() => true}
+                        style={[
+                            styles.accountModalCard,
+                            { backgroundColor: theme.surface, borderColor: theme.border },
+                        ]}
+                    >
+                        <View style={styles.accountModalHeader}>
+                            <Text style={[styles.accountModalTitle, { color: theme.textPrimary }]}>
+                                Account
+                            </Text>
+                            <TouchableOpacity
+                                onPress={() => setShowAccountModal(false)}
+                                style={styles.accountCloseBtn}
+                                hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
+                                activeOpacity={0.75}
+                                accessibilityRole="button"
+                                accessibilityLabel="Close account menu"
+                            >
+                                <MaterialCommunityIcons
+                                    name="close"
+                                    size={22}
+                                    color={theme.textSecondary}
+                                />
+                            </TouchableOpacity>
+                        </View>
+
+                        <View style={styles.accountMenuList}>
+                            {accountMenuItems.map((item) => (
+                                <TouchableOpacity
+                                    key={item.key}
+                                    onPress={item.onPress}
+                                    activeOpacity={0.8}
+                                    accessibilityRole="button"
+                                    style={[
+                                        styles.accountMenuRow,
+                                        {
+                                            backgroundColor: theme.surfaceSubtle,
+                                            borderColor: theme.border,
+                                        },
+                                    ]}
+                                >
+                                    <View
+                                        style={[
+                                            styles.accountMenuIconWrap,
+                                            { backgroundColor: theme.primaryContainer },
+                                        ]}
+                                    >
+                                        <MaterialCommunityIcons
+                                            name={item.iconName}
+                                            size={20}
+                                            color={theme.primary}
+                                        />
+                                    </View>
+                                    <View style={styles.accountMenuCopy}>
+                                        <Text style={[styles.accountMenuLabel, { color: theme.textPrimary }]}>
+                                            {item.label}
+                                        </Text>
+                                        <Text
+                                            style={[
+                                                styles.accountMenuSubtitle,
+                                                { color: theme.textSecondary },
+                                            ]}
+                                        >
+                                            {item.subtitle}
+                                        </Text>
+                                    </View>
+                                    <MaterialCommunityIcons
+                                        name="chevron-right"
+                                        size={22}
+                                        color={theme.textSecondary}
+                                    />
+                                </TouchableOpacity>
+                            ))}
+                        </View>
+                    </View>
+                </TouchableOpacity>
+            </Modal>
         </ScreenWrapper>
     );
 }
@@ -348,6 +484,14 @@ export default function HomeScreen() {
 const styles = StyleSheet.create({
     flex: {
         flex: 1,
+    },
+    headerIconBtn: {
+        width: 40,
+        height: 40,
+        borderRadius: 999,
+        borderWidth: 1,
+        alignItems: 'center',
+        justifyContent: 'center',
     },
     contentContainer: {
         padding: 16,
@@ -484,5 +628,64 @@ const styles = StyleSheet.create({
         fontFamily: APP_FONT_FAMILY,
         fontSize: 15,
         fontWeight: '700',
+    },
+    accountModalCard: {
+        width: '100%',
+        maxWidth: 380,
+        alignSelf: 'center',
+        borderRadius: 16,
+        borderWidth: 1,
+        padding: 20,
+    },
+    accountModalHeader: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        marginBottom: 14,
+    },
+    accountModalTitle: {
+        fontFamily: APP_FONT_FAMILY,
+        fontSize: 20,
+        fontWeight: '800',
+    },
+    accountCloseBtn: {
+        width: 40,
+        height: 40,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    accountMenuList: {
+        gap: 10,
+    },
+    accountMenuRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        paddingHorizontal: 14,
+        paddingVertical: 12,
+        minHeight: 60,
+        borderRadius: 12,
+        borderWidth: 1,
+        gap: 12,
+    },
+    accountMenuIconWrap: {
+        width: 40,
+        height: 40,
+        borderRadius: 10,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    accountMenuCopy: {
+        flex: 1,
+    },
+    accountMenuLabel: {
+        fontFamily: APP_FONT_FAMILY,
+        fontSize: 15,
+        fontWeight: '800',
+    },
+    accountMenuSubtitle: {
+        fontFamily: APP_FONT_FAMILY,
+        fontSize: 12,
+        fontWeight: '600',
+        marginTop: 2,
     },
 });
