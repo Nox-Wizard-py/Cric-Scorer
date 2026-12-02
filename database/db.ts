@@ -43,6 +43,7 @@ export const initDatabase = () => {
         opt_to TEXT CHECK(opt_to IN ('Bat', 'Bowl')) NOT NULL,
         overs INTEGER NOT NULL,
         is_completed INTEGER DEFAULT 0,
+        is_archived INTEGER DEFAULT 0,
         inning1_completed INTEGER DEFAULT 0,
         inning2_striker_id INTEGER,
         inning2_non_striker_id INTEGER,
@@ -82,6 +83,7 @@ export const initDatabase = () => {
     `);
 
     // Migrate pre-existing local databases safely
+    ensureColumn('Matches', 'is_archived', 'INTEGER DEFAULT 0');
     ensureColumn('Matches', 'inning1_completed', 'INTEGER DEFAULT 0');
     ensureColumn('Matches', 'inning2_striker_id', 'INTEGER');
     ensureColumn('Matches', 'inning2_non_striker_id', 'INTEGER');
