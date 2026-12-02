@@ -14,6 +14,7 @@ import { useNavigation, useRoute } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { db } from '../database/db';
+import { syncTournamentStatusForMatch } from '../database/matchRepository';
 import { getOrCreatePlayer, normalizePlayerName } from '../database/playerIdentity';
 import { Delivery, Match, Player, Team } from '../database/types';
 import {
@@ -118,13 +119,25 @@ export default function ScoringScreen() {
     };
 
     const syncTransitions = (derived: MatchDerivedState, fromLoad: boolean = false) => {
+        if (derived.isScheduled) {
+            navigation.replace('ScheduledMatchSetup', { matchId });
+            return;
+        }
+
         if (derived.isMatchComplete && derived.result) {
             try {
-                db.runSync('UPDATE Matches SET is_completed = 1 WHERE id = ?', matchId);
+                if (!derived.isNoResult) {
+                    db.runSync(
+                        "UPDATE Matches SET is_completed = 1, status = 'COMPLETED' WHERE id = ?",
+                        matchId
+                    );
+                    syncTournamentStatusForMatch(matchId);
+                }
             } catch (e) {}
             navigation.navigate('MatchResult', {
                 matchId,
                 winner: derived.result.winner,
+                winnerTeamId: derived.result.winnerTeamId,
                 margin: derived.result.margin,
             });
             return;
@@ -460,10 +473,18 @@ export default function ScoringScreen() {
             inn2Total,
             inn2Wickets,
             matchState.firstBatTeam.name,
-            matchState.firstBowlTeam.name
+            matchState.firstBowlTeam.name,
+            matchState.firstBatTeam.id,
+            matchState.firstBowlTeam.id
         );
-        db.runSync('UPDATE Matches SET is_completed = 1 WHERE id = ?', matchId);
-        navigation.navigate('MatchResult', { matchId, winner: res.winner, margin: res.margin });
+        db.runSync("UPDATE Matches SET is_completed = 1, status = 'COMPLETED' WHERE id = ?", matchId);
+        syncTournamentStatusForMatch(matchId);
+        navigation.navigate('MatchResult', {
+            matchId,
+            winner: res.winner,
+            winnerTeamId: res.winnerTeamId,
+            margin: res.margin,
+        });
     };
 
     const handleUndo = () => {
@@ -484,9 +505,10 @@ export default function ScoringScreen() {
             if (matchState.activeInning === 2 && (!lastDelivery || lastDelivery.inning === 1)) {
                 if (hasInn2Openers) {
                     db.runSync(
-                        'UPDATE Matches SET inning1_completed = 0, inning2_striker_id = NULL, inning2_non_striker_id = NULL, inning2_bowler_id = NULL, is_completed = 0 WHERE id = ?',
+                        "UPDATE Matches SET status = 'LIVE', inning1_completed = 0, inning2_striker_id = NULL, inning2_non_striker_id = NULL, inning2_bowler_id = NULL, is_completed = 0 WHERE id = ?",
                         matchId
                     );
+                    syncTournamentStatusForMatch(matchId);
                     if (lastDelivery && (matchState.inning1.isAllOut || matchState.inning1.isOversComplete)) {
                         db.runSync('DELETE FROM Deliveries WHERE id = ?', lastDelivery.id);
                     }
@@ -501,7 +523,7 @@ export default function ScoringScreen() {
             }
 
             if (matchState.needsSecondInningsSetup) {
-                db.runSync('UPDATE Matches SET inning1_completed = 0, is_completed = 0 WHERE id = ?', matchId);
+                db.runSync("UPDATE Matches SET status = 'LIVE', inning1_completed = 0, is_completed = 0 WHERE id = ?", matchId);
                 if (lastDelivery && (matchState.inning1.isAllOut || matchState.inning1.isOversComplete)) {
                     db.runSync('DELETE FROM Deliveries WHERE id = ?', lastDelivery.id);
                 }
@@ -514,13 +536,33 @@ export default function ScoringScreen() {
                 return;
             }
 
+            // Reopen manual completion or No-Result without deleting deliveries
+            const isManuallyEnded =
+                matchState.match.status === 'NO_RESULT' ||
+                ((Boolean(matchState.match.is_completed) || matchState.match.status === 'COMPLETED') &&
+                    !(
+                        matchState.inning2?.isAllOut ||
+                        matchState.inning2?.isOversComplete ||
+                        matchState.inning2?.isTargetChased
+                    ));
+            if (isManuallyEnded) {
+                db.runSync("UPDATE Matches SET status = 'LIVE', is_completed = 0 WHERE id = ?", matchId);
+                syncTournamentStatusForMatch(matchId);
+                setPendingBowlerId(null);
+                setManualStrikeSwapped(false);
+                loadMatchFromDb();
+                showNotice('Match reopened to live play.');
+                return;
+            }
+
             if (!lastDelivery) {
                 showNotice('Nothing to undo in this match.');
                 return;
             }
 
             db.runSync('DELETE FROM Deliveries WHERE id = ?', lastDelivery.id);
-            db.runSync('UPDATE Matches SET is_completed = 0 WHERE id = ?', matchId);
+            db.runSync("UPDATE Matches SET status = 'LIVE', is_completed = 0 WHERE id = ?", matchId);
+            syncTournamentStatusForMatch(matchId);
 
             setExtras({ wide: false, noBall: false, byes: false, legByes: false, wicket: false });
             setPendingBowlerId(null);
@@ -1660,25 +1702,47 @@ export default function ScoringScreen() {
 
                             {(matchState?.inning2BowlerSuggestions.length ?? 0) > 0 && (
                                 <View style={styles.chipWrap}>
-                                    {matchState!.inning2BowlerSuggestions.map((p) => (
-                                        <TouchableOpacity
-                                            key={p.id}
-                                            style={[
-                                                styles.chip,
-                                                {
-                                                    backgroundColor: theme.surfaceSubtle,
-                                                    borderColor: theme.border,
-                                                },
-                                            ]}
-                                            onPress={() =>
-                                                setNewInningPlayers((prev) => ({ ...prev, bowler: p.name }))
-                                            }
-                                        >
-                                            <Text style={[styles.chipText, { color: theme.textPrimary }]}>
-                                                {p.name}
-                                            </Text>
-                                        </TouchableOpacity>
-                                    ))}
+                                    {matchState!.inning2BowlerSuggestions.map((p) => {
+                                        const isChosenBowler =
+                                            Boolean(newInningPlayers.bowler.trim()) &&
+                                            normalizePlayerName(newInningPlayers.bowler) ===
+                                                normalizePlayerName(p.name);
+                                        return (
+                                            <TouchableOpacity
+                                                key={p.id}
+                                                style={[
+                                                    styles.chip,
+                                                    {
+                                                        backgroundColor: isChosenBowler
+                                                            ? theme.primaryContainer
+                                                            : theme.surfaceSubtle,
+                                                        borderColor: isChosenBowler
+                                                            ? theme.primary
+                                                            : theme.border,
+                                                    },
+                                                ]}
+                                                onPress={() =>
+                                                    setNewInningPlayers((prev) => ({
+                                                        ...prev,
+                                                        bowler: p.name,
+                                                    }))
+                                                }
+                                            >
+                                                <Text
+                                                    style={[
+                                                        styles.chipText,
+                                                        {
+                                                            color: isChosenBowler
+                                                                ? theme.onPrimaryContainer
+                                                                : theme.textPrimary,
+                                                        },
+                                                    ]}
+                                                >
+                                                    {p.name}
+                                                </Text>
+                                            </TouchableOpacity>
+                                        );
+                                    })}
                                 </View>
                             )}
 
