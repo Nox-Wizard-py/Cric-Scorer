@@ -1,5 +1,6 @@
 import React, { useCallback, useRef, useState } from 'react';
 import {
+    Alert,
     Modal,
     ScrollView,
     StyleSheet,
@@ -126,12 +127,31 @@ export const MatchLedgerView: React.FC<MatchLedgerViewProps> = ({
         setDeleteTarget(null);
 
         clearUndoTimers();
-        if (pendingDeleteRef.current) {
+        const commitPendingDelete = (id: number) => {
             try {
-                deleteMatchRecord(pendingDeleteRef.current.id);
+                const res = deleteMatchRecord(id);
+                if (!res.ok && res.reason === 'tournament_fixture') {
+                    Alert.alert('Tournament Fixture Protected', res.message);
+                }
             } catch (e) {
                 console.log('Failed deleting match', e);
             }
+        };
+
+        if (pendingDeleteRef.current) {
+            commitPendingDelete(pendingDeleteRef.current.id);
+        }
+
+        if (target.tournament_id !== null && target.tournament_id !== undefined) {
+            pendingDeleteRef.current = null;
+            setPendingDelete(null);
+            setUndoSecondsLeft(0);
+            loadMatches();
+            Alert.alert(
+                'Tournament Fixture Protected',
+                'Tournament fixtures cannot be permanently deleted from History or Archive. You can archive or restore them instead.'
+            );
+            return;
         }
 
         pendingDeleteRef.current = target;
@@ -146,14 +166,11 @@ export const MatchLedgerView: React.FC<MatchLedgerViewProps> = ({
         deleteTimeoutRef.current = setTimeout(() => {
             clearUndoTimers();
             if (pendingDeleteRef.current?.id === target.id) {
-                try {
-                    deleteMatchRecord(target.id);
-                } catch (e) {
-                    console.log('Failed deleting match', e);
-                }
+                commitPendingDelete(target.id);
                 pendingDeleteRef.current = null;
                 setPendingDelete(null);
                 setUndoSecondsLeft(0);
+                loadMatches();
             }
         }, UNDO_TIMEOUT_SECONDS * 1000);
     };
@@ -215,8 +232,21 @@ export const MatchLedgerView: React.FC<MatchLedgerViewProps> = ({
                             <SwipeableMatchCard
                                 key={m.id}
                                 item={m}
-                                onPress={(id) => navigation.navigate('Scoring', { matchId: id })}
-                                onSwipeLeftDelete={(item) => setDeleteTarget(item)}
+                                onPress={(id) =>
+                                    m.status === 'SCHEDULED'
+                                        ? navigation.navigate('ScheduledMatchSetup', { matchId: id })
+                                        : navigation.navigate('Scoring', { matchId: id })
+                                }
+                                onSwipeLeftDelete={(item) => {
+                                    if (item.tournament_id !== null && item.tournament_id !== undefined) {
+                                        Alert.alert(
+                                            'Tournament Fixture Protected',
+                                            'Tournament fixtures cannot be permanently deleted from History or Archive. Swipe right to archive or restore them instead.'
+                                        );
+                                        return;
+                                    }
+                                    setDeleteTarget(item);
+                                }}
                                 rightSwipeAction={{
                                     ...swipeRightConfig,
                                     onTrigger: handleSwipeRight,
