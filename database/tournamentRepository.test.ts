@@ -498,10 +498,17 @@ try {
     const flippedSf1 = afterReversedR1.fixtures.find((m: any) => m.id === koSfs[0].id)!;
     assert.equal(flippedSf1.away_team_id, koTeam5.id, 'Outcome reversal updates unstarted downstream slot');
 
-    // Start SF-1 & record a delivery -> later undo in R1 MUST NOT overwrite SF-1
+    // Archived Knockout fixture still contributes winner advancement into SF-1
+    setMatchArchived(koR1.id, true);
+    assert.equal(
+        getTournamentOverview(koId)!.fixtures.find((m: any) => m.id === koSfs[0].id)!.away_team_id,
+        koTeam5.id
+    );
+
+    // Start SF-1 (LIVE, ZERO deliveries recorded!) -> then reopen R1 -> SF-1 MUST remain protected!
     const sf1HomeP = koPlayersByTeam.get(t1.id)!;
     const sf1AwayP = koPlayersByTeam.get(koTeam5.id)!;
-    startScheduledMatch({
+    const sf1Start = startScheduledMatch({
         matchId: flippedSf1.id,
         tossWinnerTeamId: t1.id,
         optTo: 'Bat',
@@ -509,8 +516,29 @@ try {
         nonStriker: { existingPlayerId: sf1HomeP[1], name: 'SFH2' },
         bowler: { existingPlayerId: sf1AwayP[0], name: 'SFA1' },
     });
-    recordQuickInnings(flippedSf1.id, 1, sf1HomeP, sf1AwayP, 1, 4, false);
+    assert.equal(sf1Start.ok, true);
+
+    db.runSync(
+        'DELETE FROM Deliveries WHERE id = (SELECT id FROM Deliveries WHERE match_id = ? ORDER BY inning DESC, id DESC LIMIT 1)',
+        koR1.id
+    );
     setMatchLifecycleState(koR1.id, 'LIVE');
+    const zeroDeliveryGuardOv = getTournamentOverview(koId)!;
+    const zeroDeliverySf1 = zeroDeliveryGuardOv.fixtures.find((m: any) => m.id === flippedSf1.id)!;
+    assert.equal(
+        zeroDeliverySf1.away_team_id,
+        koTeam5.id,
+        'Started LIVE downstream match with zero deliveries must NOT lose its participants'
+    );
+    assert.equal(zeroDeliverySf1.status, 'LIVE');
+    assert.equal(zeroDeliverySf1.toss_winner_id, t1.id);
+    assert.equal(zeroDeliverySf1.inning1_striker_id, sf1HomeP[0]);
+    assert.equal(zeroDeliveryGuardOv.progress.hasProgressionConflict, true);
+    assert.equal(zeroDeliveryGuardOv.progress.isConclusive, false);
+    assert.equal(zeroDeliveryGuardOv.progress.winnerTeamId, null);
+
+    // Also record a delivery in SF-1 & verify delivery-bearing downstream protection holds too
+    recordQuickInnings(flippedSf1.id, 1, sf1HomeP, sf1AwayP, 1, 4, false);
     const guardOv = getTournamentOverview(koId)!;
     const guardedSf1 = guardOv.fixtures.find((m: any) => m.id === flippedSf1.id)!;
     assert.equal(
@@ -518,6 +546,8 @@ try {
         koTeam5.id,
         'Started downstream match with recorded deliveries must never be overwritten'
     );
+    assert.equal(guardOv.progress.hasProgressionConflict, true);
+    assert.equal(guardOv.progress.winnerTeamId, null);
 
     // 2. Finish 4-team Knockout & verify Tie/NR pause + Champion crowning + DB reopen
     const ko4Create = createTournamentWithFixtures({
@@ -602,6 +632,182 @@ try {
     const koReopened = getTournamentOverview(ko4Id)!;
     assert.equal(koReopened.progress.winnerTeamId, populatedFinal.away_team_id);
     assert.equal(koReopened.fixtures.length, 3);
+
+    // =========================================================================
+    // PHASE 4D: PRE-KNOCKOUT (PHASE 4B) POPULATED DATABASE MIGRATION REGRESSION
+    // =========================================================================
+    const { deriveMatchState } = require('../engine/scoringEngine');
+    const { getTeamRosterOverview } = require('./teamRepository');
+    activeSqlite.close();
+    const preKoDbPath = path.join(tempDir, 'test_pre_knockout_migration.db');
+    activeSqlite = new DatabaseSync(preKoDbPath);
+
+    db.execSync(`
+      PRAGMA foreign_keys = ON;
+      CREATE TABLE Tournaments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        status TEXT CHECK(status IN ('Ongoing', 'Completed')) NOT NULL,
+        format TEXT DEFAULT 'SINGLE_ROUND_ROBIN',
+        overs_per_innings INTEGER DEFAULT 16,
+        points_win INTEGER DEFAULT 2,
+        points_loss INTEGER DEFAULT 0,
+        points_tie INTEGER DEFAULT 1,
+        points_no_result INTEGER DEFAULT 1,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE Teams (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        logo_color TEXT NOT NULL
+      );
+      CREATE TABLE TournamentTeams (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        tournament_id INTEGER NOT NULL,
+        team_id INTEGER NOT NULL,
+        group_name TEXT,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(tournament_id, team_id),
+        FOREIGN KEY (tournament_id) REFERENCES Tournaments (id),
+        FOREIGN KEY (team_id) REFERENCES Teams (id)
+      );
+      CREATE TABLE Players (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        team_id INTEGER NOT NULL,
+        sort_order INTEGER,
+        FOREIGN KEY (team_id) REFERENCES Teams (id)
+      );
+      CREATE TABLE Matches (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        tournament_id INTEGER,
+        home_team_id INTEGER NOT NULL,
+        away_team_id INTEGER NOT NULL,
+        toss_winner_id INTEGER,
+        opt_to TEXT CHECK(opt_to IN ('Bat', 'Bowl')),
+        overs INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'LIVE',
+        stage TEXT,
+        round_number INTEGER,
+        is_completed INTEGER DEFAULT 0,
+        is_archived INTEGER DEFAULT 0,
+        inning1_completed INTEGER DEFAULT 0,
+        inning1_striker_id INTEGER,
+        inning1_non_striker_id INTEGER,
+        inning1_bowler_id INTEGER,
+        inning2_striker_id INTEGER,
+        inning2_non_striker_id INTEGER,
+        inning2_bowler_id INTEGER,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (tournament_id) REFERENCES Tournaments (id),
+        FOREIGN KEY (home_team_id) REFERENCES Teams (id),
+        FOREIGN KEY (away_team_id) REFERENCES Teams (id),
+        FOREIGN KEY (toss_winner_id) REFERENCES Teams (id)
+      );
+      CREATE TABLE Deliveries (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        match_id INTEGER NOT NULL,
+        inning INTEGER NOT NULL,
+        over_number INTEGER NOT NULL,
+        ball_number INTEGER NOT NULL,
+        batsman_id INTEGER NOT NULL,
+        non_striker_id INTEGER NOT NULL,
+        bowler_id INTEGER NOT NULL,
+        runs INTEGER NOT NULL,
+        extras_type TEXT CHECK(extras_type IN ('WD', 'NB', 'LB', 'B')),
+        extras_runs INTEGER DEFAULT 0,
+        is_wicket INTEGER DEFAULT 0,
+        wicket_type TEXT,
+        player_out_id INTEGER,
+        fielder_id INTEGER,
+        next_batsman_id INTEGER,
+        FOREIGN KEY (match_id) REFERENCES Matches (id),
+        FOREIGN KEY (batsman_id) REFERENCES Players (id),
+        FOREIGN KEY (non_striker_id) REFERENCES Players (id),
+        FOREIGN KEY (bowler_id) REFERENCES Players (id),
+        FOREIGN KEY (player_out_id) REFERENCES Players (id),
+        FOREIGN KEY (fielder_id) REFERENCES Players (id),
+        FOREIGN KEY (next_batsman_id) REFERENCES Players (id)
+      );
+
+      INSERT INTO Tournaments (id, name, status, format, overs_per_innings, created_at)
+      VALUES (10, 'Pre-KO League', 'Ongoing', 'SINGLE_ROUND_ROBIN', 4, '2026-06-01');
+      INSERT INTO Teams (id, name, logo_color) VALUES (101, 'Pre Alpha', '#162B40');
+      INSERT INTO Teams (id, name, logo_color) VALUES (102, 'Pre Beta', '#00B48A');
+      INSERT INTO TournamentTeams (tournament_id, team_id) VALUES (10, 101), (10, 102);
+
+      INSERT INTO Players (id, name, team_id, sort_order) VALUES
+        (1001, 'PA1', 101, 1), (1002, 'PA2', 101, 2), (1003, 'PA3', 101, 3),
+        (1004, 'PB1', 102, 1), (1005, 'PB2', 102, 2), (1006, 'PB3', 102, 3);
+
+      -- Completed & archived friendly match (#777)
+      INSERT INTO Matches (
+        id, tournament_id, home_team_id, away_team_id, toss_winner_id, opt_to, overs,
+        status, is_completed, is_archived, inning1_completed,
+        inning1_striker_id, inning1_non_striker_id, inning1_bowler_id,
+        inning2_striker_id, inning2_non_striker_id, inning2_bowler_id
+      ) VALUES (
+        777, NULL, 101, 102, 101, 'Bat', 4,
+        'COMPLETED', 1, 1, 1,
+        1002, 1003, 1006, 1004, 1005, 1001
+      );
+      INSERT INTO Deliveries (id, match_id, inning, over_number, ball_number, batsman_id, non_striker_id, bowler_id, runs)
+      VALUES
+        (9001, 777, 1, 0, 1, 1002, 1003, 1006, 6),
+        (9002, 777, 2, 0, 1, 1004, 1005, 1001, 2);
+
+      -- Completed Round Robin fixture (#778)
+      INSERT INTO Matches (
+        id, tournament_id, home_team_id, away_team_id, toss_winner_id, opt_to, overs,
+        status, stage, round_number, is_completed, is_archived, inning1_completed,
+        inning1_striker_id, inning1_non_striker_id, inning1_bowler_id,
+        inning2_striker_id, inning2_non_striker_id, inning2_bowler_id
+      ) VALUES (
+        778, 10, 101, 102, 101, 'Bat', 4,
+        'COMPLETED', 'LEAGUE', 1, 1, 0, 1,
+        1001, 1002, 1004, 1004, 1005, 1001
+      );
+      INSERT INTO Deliveries (id, match_id, inning, over_number, ball_number, batsman_id, non_striker_id, bowler_id, runs)
+      VALUES
+        (9003, 778, 1, 0, 1, 1001, 1002, 1004, 4),
+        (9004, 778, 2, 0, 1, 1004, 1005, 1001, 1);
+    `);
+
+    const loadFriendlyDerived = () =>
+        deriveMatchState({
+            match: db.getFirstSync('SELECT * FROM Matches WHERE id = 777'),
+            homeTeam: db.getFirstSync('SELECT * FROM Teams WHERE id = 101'),
+            awayTeam: db.getFirstSync('SELECT * FROM Teams WHERE id = 102'),
+            players: db.getAllSync('SELECT * FROM Players ORDER BY id ASC'),
+            deliveries: db.getAllSync('SELECT * FROM Deliveries WHERE match_id = 777 ORDER BY inning ASC, id ASC'),
+        });
+
+    const preMigrationFriendly = loadFriendlyDerived();
+
+    // Run initDatabase twice to verify nullable Matches copy-migration + idempotency
+    initDatabase();
+    initDatabase();
+
+    assert.equal(db.getAllSync('PRAGMA foreign_key_check;').length, 0, 'FK check must pass after Phase 4C/4D migration');
+    const colsAfter = db.getAllSync('PRAGMA table_info(Matches)');
+    assert.equal(colsAfter.find((c: any) => c.name === 'home_team_id').notnull, 0);
+    assert.equal(colsAfter.find((c: any) => c.name === 'away_team_id').notnull, 0);
+    assert.ok(colsAfter.some((c: any) => c.name === 'bracket_position'));
+    assert.ok(colsAfter.some((c: any) => c.name === 'feeder_home_match_id'));
+
+    const postMigrationFriendly = loadFriendlyDerived();
+    assert.equal(postMigrationFriendly.result?.winnerTeamId, preMigrationFriendly.result?.winnerTeamId);
+    assert.equal(postMigrationFriendly.result?.margin, preMigrationFriendly.result?.margin);
+    assert.equal(postMigrationFriendly.inning1.totalRuns, preMigrationFriendly.inning1.totalRuns);
+    assert.equal(postMigrationFriendly.match.is_archived, 1);
+    assert.equal(postMigrationFriendly.match.inning1_striker_id, 1002);
+
+    const migTourneyOv = getTournamentOverview(10)!;
+    assert.equal(migTourneyOv.fixtures.length, 1);
+    assert.equal(migTourneyOv.progress.winnerTeamId, 101);
+    assert.equal(getTeamRosterOverview(101)!.winCount, 2);
+    assert.ok(fetchMatchesByArchiveState(true).some((m: any) => m.id === 777));
+    assert.ok(fetchMatchesByArchiveState(false).some((m: any) => m.id === 778));
 
     console.log('ALL_TOURNAMENT_REPOSITORY_CHECKS_PASSED');
 } finally {
