@@ -14,6 +14,7 @@ import { useTheme } from '../../constants/theme';
 import { deriveTeamInitials } from '../../database/teamRepository';
 import { MatchDerivedState } from '../../engine/scoringEngine';
 import { formatMatchStageLabel } from '../../engine/tournamentEngine';
+import { resolveTournamentMatchTarget } from '../../utils/tournamentMatchNavigation';
 
 interface FixtureDetailsModalProps {
     visible: boolean;
@@ -21,6 +22,10 @@ interface FixtureDetailsModalProps {
     isKnockout: boolean;
     totalRoundRobinRounds?: number;
     isDoubleRoundRobin?: boolean;
+    feederHomeText?: string | null;
+    feederAwayText?: string | null;
+    hasConflict?: boolean;
+    onActionPress?: (matchState: MatchDerivedState) => void;
     onClose: () => void;
 }
 
@@ -30,6 +35,10 @@ export const FixtureDetailsModal: React.FC<FixtureDetailsModalProps> = ({
     isKnockout,
     totalRoundRobinRounds,
     isDoubleRoundRobin = false,
+    feederHomeText,
+    feederAwayText,
+    hasConflict = false,
+    onActionPress,
     onClose,
 }) => {
     const { theme } = useTheme();
@@ -128,6 +137,8 @@ export const FixtureDetailsModal: React.FC<FixtureDetailsModalProps> = ({
         result?.outcome === 'WIN' &&
         result.winnerTeamId !== null &&
         result.winnerTeamId === awayTeam.id;
+    const navTarget = resolveTournamentMatchTarget(matchState);
+    const primaryActionLabel = onActionPress ? navTarget.actionLabel : null;
 
     return (
         <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
@@ -252,7 +263,11 @@ export const FixtureDetailsModal: React.FC<FixtureDetailsModalProps> = ({
                                             ]}
                                             numberOfLines={2}
                                         >
-                                            {entry.isTbd ? 'TBD (Qualifier Winner)' : entry.team.name}
+                                            {entry.isTbd
+                                                ? (entry.slot === 'HOME'
+                                                      ? feederHomeText
+                                                      : feederAwayText) || 'TBD (Awaiting opponent)'
+                                                : entry.team.name}
                                         </Text>
                                         <Text style={[styles.slotLabel, { color: theme.textSecondary }]}>
                                             {entry.slot}
@@ -357,7 +372,7 @@ export const FixtureDetailsModal: React.FC<FixtureDetailsModalProps> = ({
                                 style={[
                                     styles.noteText,
                                     {
-                                        color: isBlockedKnockout
+                                        color: isBlockedKnockout || hasConflict
                                             ? theme.onDangerContainer
                                             : result?.outcome === 'WIN'
                                               ? theme.onPrimaryContainer
@@ -365,33 +380,76 @@ export const FixtureDetailsModal: React.FC<FixtureDetailsModalProps> = ({
                                     },
                                 ]}
                             >
-                                {isBlockedKnockout
-                                    ? isTieOutcome
-                                        ? 'Match ended in a Tie. Knockout progression to the next round is paused until a winner is resolved.'
-                                        : 'Match ended as No Result. Knockout progression to the next round is paused until a winner is resolved.'
-                                    : result?.outcome === 'WIN'
-                                      ? `${result.winner} won ${result.margin}`
-                                      : result?.isTie
-                                        ? 'Match ended in a Tie.'
-                                        : result?.isNoResult
-                                          ? 'Match ended with No Result.'
-                                          : lifecycleStatus === 'LIVE'
-                                            ? 'Match is currently in progress.'
-                                            : isHomeTbd || isAwayTbd
-                                              ? 'Waiting for feeder round fixture(s) to finish before teams are assigned here.'
-                                              : 'Fixture is scheduled. Match launch controls will be enabled in the upcoming matches milestone.'}
+                                {hasConflict
+                                    ? 'Progression conflict detected: an upstream fixture changed while this match had already started. Review upstream results safely.'
+                                    : isBlockedKnockout
+                                      ? isTieOutcome
+                                          ? 'Match ended in a Tie. Knockout progression to the next round is paused until a winner is resolved.'
+                                          : 'Match ended as No Result. Knockout progression to the next round is paused until a winner is resolved.'
+                                      : result?.outcome === 'WIN'
+                                        ? `${result.winner} won ${result.margin}`
+                                        : result?.isTie
+                                          ? 'Match ended in a Tie.'
+                                          : result?.isNoResult
+                                            ? 'Match ended with No Result.'
+                                            : lifecycleStatus === 'LIVE'
+                                              ? 'Match is currently in progress. Resume scoring from the current delivery ledger.'
+                                              : isHomeTbd || isAwayTbd
+                                                ? 'Waiting for feeder round fixture(s) to finish before teams are assigned here.'
+                                                : 'Fixture is scheduled and ready for pre-match squad preview, toss, and opening-player setup.'}
                             </Text>
                         </View>
                     </ScrollView>
 
-                    <TouchableOpacity
-                        onPress={onClose}
-                        activeOpacity={0.85}
-                        accessibilityRole="button"
-                        style={[styles.closeBtn, { backgroundColor: theme.primary }]}
-                    >
-                        <Text style={[styles.closeBtnText, { color: theme.onPrimary }]}>Done</Text>
-                    </TouchableOpacity>
+                    <View style={styles.footerActionsRow}>
+                        {primaryActionLabel && (
+                            <TouchableOpacity
+                                onPress={() => {
+                                    const targetMatch = matchState;
+                                    onClose();
+                                    onActionPress?.(targetMatch);
+                                }}
+                                activeOpacity={0.85}
+                                accessibilityRole="button"
+                                style={[styles.closeBtn, styles.primaryActionBtn, { backgroundColor: theme.primary }]}
+                            >
+                                <Text style={[styles.closeBtnText, { color: theme.onPrimary }]}>
+                                    {primaryActionLabel}
+                                </Text>
+                            </TouchableOpacity>
+                        )}
+                        <TouchableOpacity
+                            onPress={onClose}
+                            activeOpacity={0.85}
+                            accessibilityRole="button"
+                            style={[
+                                styles.closeBtn,
+                                primaryActionLabel
+                                    ? [
+                                          styles.secondaryCloseBtn,
+                                          {
+                                              backgroundColor: theme.surfaceSubtle,
+                                              borderColor: theme.border,
+                                              borderWidth: 1,
+                                          },
+                                      ]
+                                    : { backgroundColor: theme.primary, flex: 1 },
+                            ]}
+                        >
+                            <Text
+                                style={[
+                                    styles.closeBtnText,
+                                    {
+                                        color: primaryActionLabel
+                                            ? theme.textPrimary
+                                            : theme.onPrimary,
+                                    },
+                                ]}
+                            >
+                                {primaryActionLabel ? 'Close' : 'Done'}
+                            </Text>
+                        </TouchableOpacity>
+                    </View>
                 </Pressable>
             </Pressable>
         </Modal>
@@ -553,6 +611,17 @@ const styles = StyleSheet.create({
         borderRadius: 12,
         alignItems: 'center',
         justifyContent: 'center',
+        paddingHorizontal: 14,
+    },
+    footerActionsRow: {
+        flexDirection: 'row',
+        gap: 10,
+    },
+    primaryActionBtn: {
+        flex: 2,
+    },
+    secondaryCloseBtn: {
+        flex: 1,
     },
     closeBtnText: {
         fontFamily: APP_FONT_FAMILY,
