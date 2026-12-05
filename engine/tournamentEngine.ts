@@ -131,6 +131,8 @@ export interface TournamentProgressSummary {
     winnerTeamId: number | null;
     winnerTeamName: string | null;
     tiedTopTeamIds: number[];
+    hasProgressionConflict?: boolean;
+    conflictMatchIds?: number[];
 }
 
 const NRR_EPSILON = 1e-12;
@@ -163,6 +165,62 @@ export function formatMatchStageLabel(stage?: string | null, roundNumber?: numbe
     }
     if (roundNumber && roundNumber > 0) return `Round ${roundNumber}`;
     return 'Match';
+}
+
+export function describeKnockoutFeederSlot(
+    feederMatchId: number | null | undefined,
+    allMatches: Match[]
+): string | null {
+    if (!feederMatchId) return null;
+    const feeder = allMatches.find((m) => m.id === feederMatchId);
+    if (!feeder) return 'Winner of previous round';
+    const stageLabel = formatMatchStageLabel(feeder.stage, feeder.round_number);
+    const sameRoundMatches = allMatches.filter(
+        (m) => (m.round_number ?? 0) === (feeder.round_number ?? 0)
+    );
+    const posIndex =
+        sameRoundMatches.length > 1
+            ? (feeder.bracket_position ?? sameRoundMatches.findIndex((m) => m.id === feeder.id) + 1)
+            : null;
+    return posIndex ? `Winner of ${stageLabel} ${posIndex}` : `Winner of ${stageLabel}`;
+}
+
+export function detectKnockoutProgressionConflicts(
+    scopedDerivedMatches: MatchDerivedState[]
+): number[] {
+    const byId = new Map<number, MatchDerivedState>();
+    for (const d of scopedDerivedMatches) {
+        byId.set(d.match.id, d);
+    }
+
+    const resolveExpectedWinner = (feederId: number | null | undefined): number | null => {
+        if (!feederId) return null;
+        const feeder = byId.get(feederId);
+        if (
+            feeder &&
+            feeder.lifecycleStatus === 'COMPLETED' &&
+            feeder.result?.outcome === 'WIN' &&
+            feeder.result.winnerTeamId !== null
+        ) {
+            return feeder.result.winnerTeamId;
+        }
+        return null;
+    };
+
+    const conflictIds: number[] = [];
+    for (const d of scopedDerivedMatches) {
+        const fh = d.match.feeder_home_match_id ?? null;
+        const fa = d.match.feeder_away_match_id ?? null;
+        if (fh === null && fa === null) continue;
+
+        const homeMismatch = fh !== null && d.match.home_team_id !== resolveExpectedWinner(fh);
+        const awayMismatch = fa !== null && d.match.away_team_id !== resolveExpectedWinner(fa);
+
+        if (homeMismatch || awayMismatch) {
+            conflictIds.push(d.match.id);
+        }
+    }
+    return conflictIds;
 }
 
 export interface TournamentCreationDraft {
@@ -826,6 +884,8 @@ export function deriveTournamentProgress(
                 m.lifecycleStatus === 'NO_RESULT' ||
                 (m.lifecycleStatus === 'COMPLETED' && m.result?.outcome === 'TIE')
         );
+        const conflictMatchIds = detectKnockoutProgressionConflicts(scoped);
+        const hasProgressionConflict = conflictMatchIds.length > 0;
 
         const finalWinnerId =
             finalDerived &&
@@ -844,14 +904,16 @@ export function deriveTournamentProgress(
                       : null
                 : null;
 
-        const isConclusive = finalWinnerId !== null && !hasBlockedMatch;
+        const isConclusive =
+            finalWinnerId !== null && !hasBlockedMatch && !hasProgressionConflict;
         const requiresWinnerResolution =
             !isConclusive &&
             ((finalDerived !== null &&
                 (finalDerived.lifecycleStatus === 'NO_RESULT' ||
                     (finalDerived.lifecycleStatus === 'COMPLETED' &&
                         finalDerived.result?.outcome === 'TIE'))) ||
-                hasBlockedMatch);
+                hasBlockedMatch ||
+                hasProgressionConflict);
 
         const finalParticipants: number[] = [];
         if (requiresWinnerResolution && finalDerived) {
@@ -875,10 +937,12 @@ export function deriveTournamentProgress(
             allFixturesResolved,
             requiresWinnerResolution,
             isConclusive,
-            leadingTeamId: finalWinnerId,
+            leadingTeamId: isConclusive ? finalWinnerId : null,
             winnerTeamId: isConclusive ? finalWinnerId : null,
             winnerTeamName: isConclusive ? finalWinnerName : null,
             tiedTopTeamIds: finalParticipants,
+            hasProgressionConflict,
+            conflictMatchIds,
         };
     }
 
