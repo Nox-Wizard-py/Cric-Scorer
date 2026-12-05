@@ -357,7 +357,8 @@ try {
     assert.equal(setupCtx.homeRoster[0].id, a1.id, 'Setup context respects saved squad priority');
     assert.equal(loadMatchDerived(schedId).lifecycleStatus, 'SCHEDULED');
 
-    // Confirming setup transitions same matchId -> LIVE with selected openers
+    // Confirming setup transitions same matchId -> LIVE with selected openers without creating extra rows
+    const matchCountBeforeStart = db.getFirstSync('SELECT COUNT(*) as cnt FROM Matches').cnt;
     const startRes = startScheduledMatch({
         matchId: schedId,
         tossWinnerTeamId: teamB.id,
@@ -369,6 +370,40 @@ try {
     assert.equal(startRes.ok, true);
     assert.equal(startRes.data.id, schedId, 'Starting scheduled match must reuse the same match ID');
     assert.equal(startRes.data.status, 'LIVE');
+    assert.equal(
+        db.getFirstSync('SELECT COUNT(*) as cnt FROM Matches').cnt,
+        matchCountBeforeStart,
+        'Starting a scheduled match must never insert a duplicate Matches row'
+    );
+
+    // Duplicate startup attempt while LIVE must be safely rejected even with 0 deliveries
+    const dupStartRes = startScheduledMatch({
+        matchId: schedId,
+        tossWinnerTeamId: teamB.id,
+        optTo: 'Bat',
+        striker: { existingPlayerId: b2.id, name: b2.name },
+        nonStriker: { existingPlayerId: b1.id, name: b1.name },
+        bowler: { existingPlayerId: a2.id, name: a2.name },
+    });
+    assert.equal(dupStartRes.ok, false, 'Duplicate startup while match is already LIVE must be rejected');
+
+    // Invalid player selection (bowler belonging to batting team) on a scheduled match is rejected
+    const invalidPlayerSched = createScheduledMatch({
+        tournamentId: 1,
+        homeTeamId: teamA.id,
+        awayTeamId: teamB.id,
+        overs: 2,
+    }).data;
+    const stalePlayerRes = startScheduledMatch({
+        matchId: invalidPlayerSched.id,
+        tossWinnerTeamId: teamA.id,
+        optTo: 'Bat',
+        striker: { existingPlayerId: a1.id, name: a1.name },
+        nonStriker: { existingPlayerId: a2.id, name: a2.name },
+        bowler: { existingPlayerId: a3.id, name: a3.name },
+    });
+    assert.equal(stalePlayerRes.ok, false, 'Bowler from batting team must be rejected');
+    assert.equal(loadMatchDerived(invalidPlayerSched.id).lifecycleStatus, 'SCHEDULED');
 
     const liveSched = loadMatchDerived(schedId);
     assert.equal(liveSched.lifecycleStatus, 'LIVE');
