@@ -64,6 +64,7 @@ export interface MatchSetupContext {
     awayTeam: Team;
     homeRoster: Player[];
     awayRoster: Player[];
+    tournamentName?: string | null;
 }
 
 export type MatchRepoResult<T> =
@@ -358,12 +359,20 @@ export function getMatchSetupContext(
     ) as Team | null;
     if (!homeTeam || !awayTeam) return null;
 
+    const tournamentRow = match.tournament_id
+        ? (sqlite.getFirstSync(
+              'SELECT name FROM Tournaments WHERE id = ?',
+              match.tournament_id
+          ) as { name: string } | null)
+        : null;
+
     return {
         match,
         homeTeam,
         awayTeam,
         homeRoster: getTeamRoster(homeTeam.id, sqlite),
         awayRoster: getTeamRoster(awayTeam.id, sqlite),
+        tournamentName: tournamentRow?.name ?? null,
     };
 }
 
@@ -394,6 +403,14 @@ export function startScheduledMatch(
 
             if (match.status === 'COMPLETED' || match.status === 'NO_RESULT' || Boolean(match.is_completed)) {
                 outcome = { ok: false, message: 'This match is already completed.' };
+                throw new Error('__ABORT_SETUP_TX__');
+            }
+
+            if (match.status === 'LIVE' || match.toss_winner_id !== null) {
+                outcome = {
+                    ok: false,
+                    message: 'This match has already started. Resume scoring instead.',
+                };
                 throw new Error('__ABORT_SETUP_TX__');
             }
 
@@ -650,9 +667,16 @@ function reconcileKnockoutMatchesInMemoryAndDb(
             const hasSlotDiff =
                 current.home_team_id !== expectedHome || current.away_team_id !== expectedAway;
             const deliveryCount = (deliveriesByMatch.get(current.id) ?? []).length;
+            const isDownstreamProtected =
+                deliveryCount > 0 ||
+                current.status === 'LIVE' ||
+                current.status === 'COMPLETED' ||
+                current.status === 'NO_RESULT' ||
+                Boolean(current.is_completed) ||
+                current.toss_winner_id !== null;
 
-            // Undo safety: never overwrite downstream matches that already have recorded deliveries.
-            if (hasSlotDiff && deliveryCount === 0) {
+            // Only update unstarted SCHEDULED downstream slots; started LIVE (even 0 deliveries) & finished matches stay untouched.
+            if (hasSlotDiff && !isDownstreamProtected) {
                 sqlite.runSync(
                     `UPDATE Matches
                      SET home_team_id = ?, away_team_id = ?,
