@@ -3,6 +3,8 @@ import {
     deriveKnockoutTeamStatuses,
     deriveTournamentProgress,
     deriveTournamentStandings,
+    describeKnockoutFeederSlot,
+    detectKnockoutProgressionConflicts,
     formatMatchStageLabel,
     formatNetRunRate,
     formatTournamentFormatLabel,
@@ -10,6 +12,7 @@ import {
     generateRoundRobinFixtures,
     validateTournamentCreationDraft,
 } from './tournamentEngine';
+import { resolveTournamentMatchTarget } from '../utils/tournamentMatchNavigation';
 import { MatchDerivedState, deriveMatchState } from './scoringEngine';
 import { Delivery, Match, Player, Team, Tournament } from '../database/types';
 
@@ -738,5 +741,46 @@ assert.equal(blockedProgress.requiresWinnerResolution, true, 'Tied SF blocks kno
 const koStatuses = deriveKnockoutTeamStatuses(koTeams, [sf1, sf2]);
 assert.equal(koStatuses.find((r) => r.teamId === koTeams[1].id)?.status, 'BLOCKED');
 assert.equal(koStatuses.find((r) => r.teamId === koTeams[3].id)?.status, 'ELIMINATED');
+
+// Feeder descriptions & progression conflict detection
+const finalNodeMock = buildDerivedFixture({
+    matchId: 903,
+    tournamentId: 99,
+    home: koTeams[1],
+    away: koTeams[2],
+    overs: 10,
+    status: 'COMPLETED',
+    inn1Runs: 80,
+    inn1Balls: 60,
+    inn2Runs: 50,
+    inn2Balls: 60,
+});
+finalNodeMock.match.stage = 'FINAL';
+finalNodeMock.match.round_number = 2;
+finalNodeMock.match.feeder_home_match_id = sf1.match.id;
+finalNodeMock.match.feeder_away_match_id = sf2.match.id;
+sf1.match.bracket_position = 1;
+sf2.match.bracket_position = 2;
+
+assert.equal(
+    describeKnockoutFeederSlot(sf1.match.id, [sf1.match, sf2.match, finalNodeMock.match]),
+    'Winner of Semi-Final 1'
+);
+assert.deepEqual(
+    detectKnockoutProgressionConflicts([sf1, sf2, finalNodeMock]),
+    [903],
+    'Final populated by incorrect/tied feeder teams flags progression conflict'
+);
+const conflictedProgress = deriveTournamentProgress(koTourney, [sf1, sf2, finalNodeMock], []);
+assert.equal(conflictedProgress.hasProgressionConflict, true);
+assert.equal(conflictedProgress.isConclusive, false, 'Conflicted bracket must not conclude tournament');
+assert.equal(conflictedProgress.winnerTeamId, null, 'Conflicted bracket must not crown a champion');
+
+// Shared lifecycle navigation resolver assertions
+assert.equal(resolveTournamentMatchTarget(sf1).kind, 'SCORECARD');
+assert.equal(resolveTournamentMatchTarget({ match: { ...sf1.match, home_team_id: null, away_team_id: 2 }, lifecycleStatus: 'SCHEDULED' }).kind, 'UNRESOLVED_INFO');
+assert.equal(resolveTournamentMatchTarget({ match: sf1.match, lifecycleStatus: 'SCHEDULED' }).kind, 'SCHEDULED_PREVIEW');
+assert.equal(resolveTournamentMatchTarget({ match: sf1.match, lifecycleStatus: 'LIVE' }).kind, 'LIVE_SCORING');
+assert.equal(resolveTournamentMatchTarget({ match: sf1.match, lifecycleStatus: 'NO_RESULT' }).actionLabel, 'View Match Summary');
 
 console.log('ALL_TOURNAMENT_ENGINE_CHECKS_PASSED');
