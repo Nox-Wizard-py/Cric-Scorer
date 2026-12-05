@@ -20,16 +20,18 @@ interface AnimatedSegmentedControlProps {
     options: Option[];
     selectedIndex: number;
     onChange: (index: number) => void;
+    compact?: boolean;
 }
 
 export const AnimatedSegmentedControl: React.FC<AnimatedSegmentedControlProps> = ({
     options,
     selectedIndex,
     onChange,
+    compact = false,
 }) => {
     const { theme } = useTheme();
     const [containerWidth, setContainerWidth] = useState(0);
-    const gap = 10;
+    const gap = compact ? 6 : 10;
 
     const optionWidth =
         containerWidth > 0 ? (containerWidth - gap * (options.length - 1)) / options.length : 0;
@@ -72,6 +74,7 @@ export const AnimatedSegmentedControl: React.FC<AnimatedSegmentedControlProps> =
                     key={`base-${index}`}
                     style={[
                         styles.baseButton,
+                        compact && styles.baseButtonCompact,
                         {
                             backgroundColor: theme.surface,
                             borderColor: theme.border,
@@ -80,7 +83,7 @@ export const AnimatedSegmentedControl: React.FC<AnimatedSegmentedControlProps> =
                 >
                     <View style={styles.invisibleContent}>
                         {option.icon && option.icon(false)}
-                        <Text style={styles.text}>{option.label}</Text>
+                        <Text style={[styles.text, compact && styles.textCompact]}>{option.label}</Text>
                     </View>
                 </View>
             ))}
@@ -109,15 +112,18 @@ export const AnimatedSegmentedControl: React.FC<AnimatedSegmentedControlProps> =
                             activeOpacity={0.85}
                             accessibilityRole="button"
                             accessibilityState={{ selected: isActive }}
-                            style={styles.touchableArea}
+                            style={[styles.touchableArea, compact && styles.touchableAreaCompact]}
                             onPress={() => onChange(index)}
                         >
                             <View style={styles.contentRow}>
                                 {option.icon && option.icon(isActive)}
                                 <Text
                                     numberOfLines={1}
+                                    adjustsFontSizeToFit={compact}
+                                    minimumFontScale={0.82}
                                     style={[
                                         styles.text,
+                                        compact && styles.textCompact,
                                         { color: isActive ? theme.onPrimary : theme.textPrimary },
                                         isActive && styles.textActive,
                                     ]}
@@ -147,6 +153,11 @@ const styles = StyleSheet.create({
         borderWidth: 1,
         justifyContent: 'center',
     },
+    baseButtonCompact: {
+        minHeight: 44,
+        paddingVertical: 10,
+        paddingHorizontal: 4,
+    },
     invisibleContent: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -173,6 +184,9 @@ const styles = StyleSheet.create({
         justifyContent: 'center',
         paddingHorizontal: 10,
     },
+    touchableAreaCompact: {
+        paddingHorizontal: 4,
+    },
     contentRow: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -182,6 +196,9 @@ const styles = StyleSheet.create({
         fontFamily: APP_FONT_FAMILY,
         fontSize: 15,
         fontWeight: '600',
+    },
+    textCompact: {
+        fontSize: 12.5,
     },
     textActive: {
         fontWeight: '700',
