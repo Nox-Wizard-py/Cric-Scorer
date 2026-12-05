@@ -66,14 +66,15 @@ export default function MatchResultScreen() {
             const match = db.getFirstSync('SELECT * FROM Matches WHERE id = ?', matchId) as Match | null;
             if (!match) return;
 
-            const homeTeam = db.getFirstSync(
-                'SELECT * FROM Teams WHERE id = ?',
-                match.home_team_id
-            ) as Team;
-            const awayTeam = db.getFirstSync(
-                'SELECT * FROM Teams WHERE id = ?',
-                match.away_team_id
-            ) as Team;
+            const homeTeam =
+                match.home_team_id !== null
+                    ? (db.getFirstSync('SELECT * FROM Teams WHERE id = ?', match.home_team_id) as Team | null)
+                    : null;
+            const awayTeam =
+                match.away_team_id !== null
+                    ? (db.getFirstSync('SELECT * FROM Teams WHERE id = ?', match.away_team_id) as Team | null)
+                    : null;
+            if (!homeTeam || !awayTeam) return;
             const players = db.getAllSync(
                 'SELECT * FROM Players WHERE team_id IN (?, ?) ORDER BY id ASC',
                 homeTeam.id,
@@ -94,6 +95,21 @@ export default function MatchResultScreen() {
     const isTie = matchState?.result?.isTie ?? displayWinner === 'Match Tied';
     const isNoResult = matchState?.result?.isNoResult ?? displayWinner === 'No Result';
     const showConfetti = !isTie && !isNoResult && !reduceMotion;
+    const tournamentId = matchState?.match.tournament_id ?? route.params?.tournamentId ?? null;
+
+    const handleReturnPress = () => {
+        if (tournamentId) {
+            const routes = navigation.getState()?.routes ?? [];
+            const hasWorkspace = routes.some((r: any) => r.name === 'TournamentWorkspace');
+            if (hasWorkspace) {
+                navigation.popTo('TournamentWorkspace', { tournamentId });
+            } else {
+                navigation.navigate('TournamentWorkspace', { tournamentId });
+            }
+            return;
+        }
+        navigation.popToTop();
+    };
 
     const renderInningsRow = (innings: InningsDerivedState) => {
         const isWinningTeam =
@@ -281,12 +297,12 @@ export default function MatchResultScreen() {
                             {/* Primary Full-Width CTA */}
                             <TouchableOpacity
                                 style={[styles.primaryCta, { backgroundColor: theme.primary }]}
-                                onPress={() => navigation.popToTop()}
+                                onPress={handleReturnPress}
                                 activeOpacity={0.85}
                                 accessibilityRole="button"
                             >
                                 <Text style={[styles.primaryCtaText, { color: theme.onPrimary }]}>
-                                    RETURN HOME
+                                    {tournamentId ? 'RETURN TO TOURNAMENT' : 'RETURN HOME'}
                                 </Text>
                             </TouchableOpacity>
                         </View>
