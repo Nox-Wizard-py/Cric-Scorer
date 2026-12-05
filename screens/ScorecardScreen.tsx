@@ -50,8 +50,15 @@ export default function ScorecardScreen() {
             const match = db.getFirstSync('SELECT * FROM Matches WHERE id = ?', matchId) as Match | null;
             if (!match) return;
 
-            const homeTeam = db.getFirstSync('SELECT * FROM Teams WHERE id = ?', match.home_team_id) as Team;
-            const awayTeam = db.getFirstSync('SELECT * FROM Teams WHERE id = ?', match.away_team_id) as Team;
+            const homeTeam =
+                match.home_team_id !== null
+                    ? (db.getFirstSync('SELECT * FROM Teams WHERE id = ?', match.home_team_id) as Team | null)
+                    : null;
+            const awayTeam =
+                match.away_team_id !== null
+                    ? (db.getFirstSync('SELECT * FROM Teams WHERE id = ?', match.away_team_id) as Team | null)
+                    : null;
+            if (!homeTeam || !awayTeam) return;
             const players = db.getAllSync(
                 'SELECT * FROM Players WHERE team_id IN (?, ?) ORDER BY id ASC',
                 homeTeam.id,
