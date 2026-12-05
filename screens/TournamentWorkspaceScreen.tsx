@@ -193,9 +193,11 @@ export default function TournamentWorkspaceScreen() {
                             >
                                 {progress.winnerTeamName
                                     ? `Winner: ${progress.winnerTeamName}`
-                                    : tournament?.format === 'KNOCKOUT'
-                                      ? 'Progression blocked'
-                                      : 'Tie-breaker required'}
+                                    : progress.hasProgressionConflict
+                                      ? 'Progression conflict'
+                                      : tournament?.format === 'KNOCKOUT'
+                                        ? 'Progression blocked'
+                                        : 'Tie-breaker required'}
                             </Text>
                         )}
                     </View>
